@@ -118,6 +118,22 @@ def restore_record(target_id, *, phase="complete", hub_running=True):
             "created_at": 1793000000}
 
 
+class PortablePlatformErrorTests(unittest.TestCase):
+    def test_portable_source_platform_refusal_is_a_clear_conflict(self):
+        connection = mock.MagicMock()
+        connection.__enter__.return_value = connection
+        connection.recv.return_value = (
+            b'{"ok":false,"error":"HOST_PORTABLE_PLATFORM_UNSUPPORTED"}\n')
+        with mock.patch("sovagrid_hub.backup_client.socket.socket", return_value=connection):
+            with self.assertRaises(BackupClientError) as failure:
+                HostBackupBrokerClient().start_portable(HOST_REQUEST_ID, HOST_MANIFEST)
+        self.assertEqual(failure.exception.status, 409)
+        self.assertEqual(str(failure.exception),
+                         "Portable host backups require Ubuntu 22.04, 24.04 or 26.04")
+        payload = json.loads(connection.sendall.call_args.args[0])
+        self.assertEqual(payload["action"], "host_portable_start")
+
+
 class BackupBrokerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

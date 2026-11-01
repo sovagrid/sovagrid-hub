@@ -250,6 +250,9 @@ class BackupBrokerClient:
                 raise BackupClientError(429, "Too many host backup downloads")
             if code == "HOST_STREAM_ACTIVE":
                 raise BackupClientError(409, "This portable backup download is already active")
+            if code == "HOST_PORTABLE_PLATFORM_UNSUPPORTED":
+                raise BackupClientError(
+                    409, "Portable host backups require Ubuntu 22.04, 24.04 or 26.04")
             if code in {"HOST_BUSY", "HOST_SOURCE_CHANGED", "HOST_STATE_CHANGED",
                         "HOST_DEGRADED_CONTAINERS", "HOST_ARCHIVE_LIMIT",
                         "HOST_OPERATION_LIMIT", "HOST_RECOVERY_FAILED",
