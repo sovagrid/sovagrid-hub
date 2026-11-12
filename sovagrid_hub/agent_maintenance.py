@@ -1,6 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Jigokuraku01
-# Additional author attribution terms: see ATTRIBUTION.md.
 """Bounded command-queue lease for a planned external Agent restart.
 
 This lease serializes with SQLite job enqueue and dispatch. It also lets the

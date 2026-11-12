@@ -1,6 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Jigokuraku01
-# Additional author attribution terms: see ATTRIBUTION.md.
 """Validate managed WireGuard requests and build a fixed broker invocation.
 
 The Hub never accepts raw commands, executable paths, or arbitrary CLI flags.

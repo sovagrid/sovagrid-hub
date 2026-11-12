@@ -1,6 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Jigokuraku01
-# Additional author attribution terms: see ATTRIBUTION.md.
 """Systemd socket broker for bounded, root-only Hub backup operations.
 
 The Hub container sees only the Unix socket, never the backup directory.  A

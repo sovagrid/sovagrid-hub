@@ -1,6 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Jigokuraku01
-# Additional author attribution terms: see ATTRIBUTION.md.
 """Bounded, in-memory relay for interactive terminal sessions.
 
 PTY bytes never enter SQLite or the audit log. Both peers connect to Hub;

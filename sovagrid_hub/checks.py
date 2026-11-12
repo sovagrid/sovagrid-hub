@@ -1,6 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Jigokuraku01
-# Additional author attribution terms: see ATTRIBUTION.md.
 """Opt-in network checks: bounded configuration, token-bound leases and history.
 
 The Hub never connects to targets. Only an authenticated Agent receives targets;

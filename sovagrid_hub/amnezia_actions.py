@@ -1,6 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Jigokuraku01
-# Additional author attribution terms: see ATTRIBUTION.md.
 """Exact, opt-in Amnezia broker jobs exposed to the Web admin.
 
 Only pinned AWG2 or WireGuard peers enrolled by a root administrator are

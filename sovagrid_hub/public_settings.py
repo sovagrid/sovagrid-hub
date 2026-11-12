@@ -1,6 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Jigokuraku01
-# Additional author attribution terms: see ATTRIBUTION.md.
 """Bounded public-Web control over the existing root-owned Hub broker socket.
 
 Only the installed public_web.py helper can modify the host. The root-owned

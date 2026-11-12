@@ -1,6 +1,5 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Jigokuraku01
-# Additional author attribution terms: see ATTRIBUTION.md.
 """Idempotent registration of credentials generated on a remote Agent.
 
 The provisioning API receives only a token digest. Runtime authenticated Agent
