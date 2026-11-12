@@ -138,6 +138,15 @@ On a Hub-only host with an Agent still enrolled with another Hub, an unrestricte
 
 Confirmed `POST /api/v1/external-agent-update/apply` takes a client-generated UUID, all four exact SHA-256 values, and `confirmed:true`. The root backup broker writes a durable root-only request, then starts only the fixed `sovagrid-external-agent-apply@<UUID>.service`; it never performs the Agent tree exchange in its own sandbox. Reusing the same UUID with changed hashes returns a conflict, and no response loss triggers an automatic restart. `GET /api/v1/external-agent-update/operations/<UUID>` and the bounded `GET /api/v1/external-agent-update/operations` list allow the panel to recover a result after reconnecting. An accepted or running operation whose unit is inactive/failed becomes `uncertain` and needs administrator review. The UI must not repeat apply automatically. Every mutation requires unrestricted admin and same-origin browser access; apply requests are audited before dispatch. The dedicated Blueprint unit and Agent idle protocol must be installed before apply can start.
 
+## Code layout
+
+The public entry points remain `sovagrid_hub.http_api` and
+`sovagrid_hub.store`. HTTP application state, transport and thematic route
+handlers live in [`sovagrid_hub/api`](sovagrid_hub/api/README.md). SQLite domain
+operations live in [`sovagrid_hub/persistence`](sovagrid_hub/persistence/README.md);
+`Store` owns their shared connection and transaction boundary. Both directories
+document the dependencies between their modules.
+
 ## Test
 
 ```sh

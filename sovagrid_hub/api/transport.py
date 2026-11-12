@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Jigokuraku01
+# Additional author attribution terms: see ATTRIBUTION.md.
+"""Shared JSON transport, request authentication, and dispatch error mapping."""
+
+from __future__ import annotations
+
+import json
+import ipaddress
+import logging
+import re
+import socket
+import time
+from urllib.parse import urlsplit
+from ..auth import AuthenticationError, AuthorizationError, UserConflict, ROLES
+from ..checks import CheckError
+from ..enrollment import EnrollmentError
+from ..server_acl import AccessConflict
+from .constants import MAX_BODY, READ_TIMEOUT_SECONDS
+
+
+class HTTPTransportMixin:
+    def setup(self):
+        self.request.settimeout(READ_TIMEOUT_SECONDS)
+        super().setup()
+
+    def log_message(self, format, *args):
+        logging.info("HTTP %s", format % args)
+
+    def _send(self, status: int, payload: dict, *, headers: dict[str, str] | None = None):
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if headers:
+            for name, value in headers.items():
+                self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, status: int, message: str):
+        self._send(status, {"error": message})
+
+    def _body(self, max_size: int = MAX_BODY, *, reject_duplicate_keys: bool = False):
+        if self.headers.get_content_type() != "application/json":
+            self._error(415, "Content-Type must be application/json")
+            return None
+        try:
+            size = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            size = -1
+        if size < 0 or size > max_size:
+            self._error(413, "Invalid or oversized request body")
+            return None
+        try:
+            deadline = time.monotonic() + READ_TIMEOUT_SECONDS
+            body = bytearray()
+            while len(body) < size:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise socket.timeout()
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(min(size - len(body), 4096))
+                if not chunk:
+                    self._error(400, "Incomplete request body")
+                    self.close_connection = True
+                    return None
+                body.extend(chunk)
+            self.connection.settimeout(READ_TIMEOUT_SECONDS)
+            def unique_object(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("Duplicate JSON field")
+                    result[key] = value
+                return result
+            payload = json.loads(body, object_pairs_hook=unique_object if reject_duplicate_keys else None)
+            # A client can send headers, wait while its bearer token is
+            # revoked, then finish the body. Authorization at route entry is
+            # not enough for POST endpoints with side effects.
+            body_auth = getattr(self, "_body_auth", None)
+            if body_auth is not None:
+                kind, server_id = body_auth
+                if kind == "agent":
+                    if not self.app.store.agent_valid(server_id, self._token()):
+                        self._error(401, "Unauthorized")
+                        return None
+                elif not self._authenticated(kind):
+                    return None
+            return payload
+        except (socket.timeout, TimeoutError):
+            self.close_connection = True
+            self.connection.settimeout(READ_TIMEOUT_SECONDS)
+            self._error(408, "Request body timeout")
+            return None
+        except (UnicodeDecodeError, ValueError):
+            self._error(400, "Invalid JSON")
+            return None
+
+    def _source_ip(self) -> str:
+        # Only the loopback reverse proxy may supply this header. The bundled
+        # Caddy configuration overwrites any value sent by a remote client.
+        peer = self.client_address[0]
+        if peer in self.app.trusted_proxies:
+            forwarded = self.headers.get("X-SovaGrid-Client-IP", "")
+            try:
+                return str(ipaddress.ip_address(forwarded))
+            except ValueError:
+                pass
+        return peer
+
+    def _token(self) -> str:
+        value = self.headers.get("Authorization", "")
+        return value[7:] if value.startswith("Bearer ") else ""
+
+    def _authenticated(self, role: str = "admin") -> bool:
+        info = self.app.store.session_info(self._token())
+        if info is None:
+            self._error(401, "Unauthorized")
+            return False
+        if ROLES[info["user"]["role"]] < ROLES[role]:
+            self._error(403, "Insufficient role")
+            return False
+        path = urlsplit(self.path).path
+        match = re.match(r"/api/v1/servers/([^/]+)(?:/|$)", path)
+        if match and not self.app.store.server_access_allowed(self._token(), match.group(1), role):
+            valid = self.app.store.session_valid(self._token())
+            self._error(403 if valid else 401, "Server access denied" if valid else "Unauthorized")
+            return False
+        global_admin = (path.startswith(("/api/v1/users", "/api/v1/telegram", "/api/v1/backups",
+                                         "/api/v1/host-backups",
+                                         "/api/v1/release-feed",
+                                         "/api/v1/external-agent-update",
+                                         "/api/v1/public-web",
+                                         "/api/v1/local-web",
+                                         "/api/v1/agent-enrollments")) or
+                        (path == "/api/v1/servers" and self.command == "POST") or
+                        (path in ("/api/v1/monitoring/settings",
+                                  "/api/v1/monitoring/pressure-settings",
+                                  "/api/v1/monitoring/inode-settings") and self.command != "GET"))
+        if global_admin and not self.app.store.unrestricted_admin(self._token()):
+            valid = self.app.store.session_valid(self._token())
+            self._error(403 if valid else 401,
+                        "Unrestricted administrator required" if valid else "Unauthorized")
+            return False
+        if path == "/api/v1/vpn" and not self.app.store.session_unrestricted(self._token()):
+            self._error(403, "Server access denied")
+            return False
+        self._identity = info["user"]
+        self._body_auth = (role, None)
+        return True
+
+    def _admin(self) -> bool:
+        return self._authenticated("admin")
+
+    def _public_web_origin_ok(self) -> bool:
+        """Bearer auth is primary; reject a browser request from another origin."""
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True  # Native clients and CLI requests do not set Origin.
+        host = self.headers.get("Host", "")
+        proto = (self.headers.get("X-Forwarded-Proto", "http")
+                 if self.client_address[0] in self.app.trusted_proxies else "http")
+        if proto not in ("http", "https") or not host or origin != proto + "://" + host:
+            self._error(403, "Cross-origin request denied")
+            return False
+        return True
+
+    def _dispatch(self, name):
+        try:
+            getattr(self, "_" + name)()
+        except AuthenticationError:
+            self._error(401, "Unauthorized")
+        except AuthorizationError:
+            self._error(403, "Insufficient role")
+        except UserConflict as exc:
+            self._error(409, str(exc))
+        except AccessConflict as exc:
+            self._error(409, str(exc))
+        except (CheckError, EnrollmentError) as exc:
+            self._error(exc.status, str(exc))
+
+    def do_GET(self):
+        self._dispatch("get")
+
+    def do_POST(self):
+        self._dispatch("post")
+
+    def do_PUT(self):
+        self._dispatch("put")
+
+    def do_DELETE(self):
+        self._dispatch("delete")
+
+    def do_PATCH(self):
+        self._dispatch("patch")

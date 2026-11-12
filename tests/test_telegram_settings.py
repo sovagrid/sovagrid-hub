@@ -111,7 +111,7 @@ class TelegramSettingsTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/v1/telegram/token", {"token": "bad"}, admin)[0], 400)
         self.assertFalse(path.exists())
 
-        with mock.patch("sovagrid_hub.http_api.logging.info") as logs:
+        with mock.patch("sovagrid_hub.api.transport.logging.info") as logs:
             saved = self.request("POST", "/api/v1/telegram/token", {"token": TOKEN}, admin)
         self.assertEqual(saved[0], 200)
         self.assertEqual(self.verifications, [TOKEN])

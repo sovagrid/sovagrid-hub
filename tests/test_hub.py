@@ -100,7 +100,7 @@ class HubIntegrationTests(unittest.TestCase):
                         {"current_password": current, "new_password": current},
                         {"current_password": current, "new_password": " " * 12}):
             self.assertEqual(self.request("POST", route, invalid, first)[0], 400)
-        with mock.patch("sovagrid_hub.http_api.logging.info") as logs:
+        with mock.patch("sovagrid_hub.api.transport.logging.info") as logs:
             changed = self.request("POST", route, {"current_password": current, "new_password": new}, second)
         self.assertEqual(changed, (200, {"changed": True, "sessions_revoked": True}))
         self.assertNotIn(current, str(logs.call_args_list))
@@ -138,7 +138,7 @@ class HubIntegrationTests(unittest.TestCase):
                                       {"X-SovaGrid-Client-IP": "198.51.100.42"})[0], 200)
 
     def test_partial_body_times_out(self):
-        with mock.patch("sovagrid_hub.http_api.READ_TIMEOUT_SECONDS", 0.2):
+        with mock.patch("sovagrid_hub.api.transport.READ_TIMEOUT_SECONDS", 0.2):
             with socket.create_connection(("127.0.0.1", self.server.server_port), timeout=2) as connection:
                 connection.sendall(b"POST /api/v1/session HTTP/1.1\r\nHost: localhost\r\n"
                                    b"Content-Type: application/json\r\nContent-Length: 20\r\n"
@@ -306,7 +306,7 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/v1/servers")[0], 401)
         self.assertEqual(self.request("POST", "/api/v1/session", {"username": "admin", "password": "wrong"})[0], 401)
         admin = self.admin_token()
-        with mock.patch("sovagrid_hub.http_api.logging.info") as logs:
+        with mock.patch("sovagrid_hub.api.transport.logging.info") as logs:
             self.request("GET", "/api/v1/servers", token=admin)
         self.assertNotIn(admin, str(logs.call_args_list))
         status, created = self.request("POST", "/api/v1/servers", {"name": "ubuntu-one"}, admin)

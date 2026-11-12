@@ -113,7 +113,7 @@ class RootInodeAlerts(unittest.TestCase):
         delivered = []
         bot.send_message = lambda _chat, body: delivered.append(body)
         self.assertEqual(self.store.incident_outbox_pending_count(), 1)
-        with mock.patch("sovagrid_hub.store.time.time", return_value=self.now + 31):
+        with mock.patch("sovagrid_hub.persistence.settings.time.time", return_value=self.now + 31):
             self.enable(None)
         self.assertEqual(self.store.incidents(state="firing"), [])
         self.assertEqual(self.store.incident_outbox_pending_count(), 0)
@@ -126,7 +126,7 @@ class RootInodeAlerts(unittest.TestCase):
         self.store.ingest(self.server_id, sample(self.now + 70, total=100, available=1),
                           now=self.now + 70)
         self.assertTrue(bot.deliver_incident_once(now=self.now + 70))
-        with mock.patch("sovagrid_hub.store.time.time", return_value=self.now + 71):
+        with mock.patch("sovagrid_hub.persistence.settings.time.time", return_value=self.now + 71):
             self.enable(None)
         self.assertEqual(self.store.incidents(state="firing"), [])
         self.assertEqual(self.store.incident_outbox_pending_count(), 0)
@@ -143,7 +143,7 @@ class RootInodeAlerts(unittest.TestCase):
         self.store.ingest(self.server_id, sample(self.now + 131, total=100, available=1),
                           now=self.now + 131)
         self.assertEqual(self.store.incident_outbox_pending_count(), 0)
-        with mock.patch("sovagrid_hub.store.time.time", return_value=self.now + 132):
+        with mock.patch("sovagrid_hub.persistence.settings.time.time", return_value=self.now + 132):
             self.enable(None)
         self.assertEqual(self.store.incident_outbox_pending_count(), 0)
 
@@ -155,7 +155,7 @@ class RootInodeAlerts(unittest.TestCase):
         self.store.ingest(self.server_id, sample(self.now + 30, total=100, available=1),
                           now=self.now + 30)
         self.assertEqual(self.store.incident_outbox_pending_count(), 1)
-        with mock.patch("sovagrid_hub.store.time.time", return_value=self.now + 31):
+        with mock.patch("sovagrid_hub.persistence.settings.time.time", return_value=self.now + 31):
             self.enable(95, 30)
         self.assertEqual(self.store.incidents(state="firing"), [])
         self.assertEqual(self.store.incident_outbox_pending_count(), 0)
@@ -168,7 +168,7 @@ class RootInodeAlerts(unittest.TestCase):
         self.assertEqual(len(self.store.ingest(
             self.server_id, sample(self.now + 62, total=100, available=1),
             now=self.now + 62)), 1)
-        with mock.patch("sovagrid_hub.store.time.time", return_value=self.now + 63):
+        with mock.patch("sovagrid_hub.persistence.settings.time.time", return_value=self.now + 63):
             self.enable(95, 60)
         self.assertEqual(self.store.incidents(state="firing"), [])
         self.assertEqual(self.store.incident_outbox_pending_count(), 0)

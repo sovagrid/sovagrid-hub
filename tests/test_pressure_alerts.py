@@ -104,7 +104,7 @@ class PressureAlerts(unittest.TestCase):
         # Disabling the rule resolves it immediately, even if the Agent is
         # offline and cannot provide another sample.
         current = self.store.pressure_settings()
-        with mock.patch("sovagrid_hub.store.time.time", return_value=self.now + 211):
+        with mock.patch("sovagrid_hub.persistence.settings.time.time", return_value=self.now + 211):
             self.store.save_pressure_settings({**current, "thresholds": {
                 **current["thresholds"], "high_psi_cpu_some": None}})
         resolved = self.store.incidents(state="resolved")
@@ -124,7 +124,7 @@ class PressureAlerts(unittest.TestCase):
         bot.send_message = lambda chat, body: messages.append(body)
         self.assertTrue(bot.deliver_incident_once(now=self.now + 60))
         current = self.store.pressure_settings()
-        with mock.patch("sovagrid_hub.store.time.time", return_value=self.now + 61):
+        with mock.patch("sovagrid_hub.persistence.settings.time.time", return_value=self.now + 61):
             self.store.save_pressure_settings({**current, "thresholds": {
                 **current["thresholds"], "high_psi_cpu_some": None}})
         self.assertEqual(len(self.store.incidents(state="firing")), 0)
@@ -145,7 +145,7 @@ class PressureAlerts(unittest.TestCase):
                           now=self.now + 161)
         self.assertEqual(self.store.incident_outbox_pending_count(), 0)
         current = self.store.pressure_settings()
-        with mock.patch("sovagrid_hub.store.time.time", return_value=self.now + 162):
+        with mock.patch("sovagrid_hub.persistence.settings.time.time", return_value=self.now + 162):
             self.store.save_pressure_settings({**current, "thresholds": {
                 **current["thresholds"], "high_psi_cpu_some": None}})
         self.assertEqual(self.store.incident_outbox_pending_count(), 0)
