@@ -94,6 +94,47 @@ class SSHGrantTests(unittest.TestCase):
         self.store.update_user(owner["id"], {"revision": 1, "role": "viewer"})
         self.assertIsNone(self.store.redeem_ssh_grant(grant))
 
+    def test_redeem_requires_current_unrestricted_policy(self):
+        scoped = self.store.create_user("scoped-admin", PASSWORD, "admin")
+        self.store.save_server_access_policy(
+            "user", (scoped["id"],), {"revision": 0, "mode": "selected", "grants": []},
+            session_token=None,
+        )
+        grant = "x" * 43
+        grant_hash = hashlib.sha256(grant.encode("ascii")).hexdigest()
+        with self.store.connection() as db:
+            # A stored grant still has to pass the current access check.
+            db.execute(
+                "INSERT INTO ssh_grants(grant_hash,user_id,user_revision,expires_at) VALUES (?,?,?,?)",
+                (grant_hash, scoped["id"], scoped["revision"], 1060),
+            )
+        self.assertIsNone(self.store.redeem_ssh_grant(grant, now=1010))
+        with self.store.connection() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM ssh_grants WHERE grant_hash=?", (grant_hash,)).fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM sessions WHERE user_id=?", (scoped["id"],)).fetchone())
+
+    def test_returning_to_unrestricted_access_requires_a_fresh_grant(self):
+        owner = self.store.users()[0]
+        backup = self.store.create_user("other-admin", PASSWORD, "admin")
+        grant = self.issue(now=1000)
+        self.assertEqual(grant["username"], owner["username"])
+        self.store.save_server_access_policy(
+            "user", (owner["id"],), {"revision": 0, "mode": "selected", "grants": []},
+            session_token=None,
+        )
+        backup_grant = self.issue(now=1001)
+        self.assertEqual(backup_grant["username"], backup["username"])
+        self.store.save_server_access_policy(
+            "user", (owner["id"],), {"revision": 1, "mode": "all", "grants": []},
+            session_token=None,
+        )
+
+        self.assertIsNone(self.store.redeem_ssh_grant(grant["grant"], now=1010))
+        self.assertIsNotNone(self.store.redeem_ssh_grant(backup_grant["grant"], now=1010))
+        fresh_grant = self.issue(now=1010)
+        self.assertEqual(fresh_grant["username"], owner["username"])
+        self.assertIsNotNone(self.store.redeem_ssh_grant(fresh_grant["grant"], now=1011))
+
     def test_concurrent_redeemers_receive_at_most_one_session(self):
         grant = self.issue()["grant"]
         barrier = threading.Barrier(2)

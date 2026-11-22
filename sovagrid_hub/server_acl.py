@@ -276,6 +276,8 @@ class ServerACLStore:
                 db.executemany("INSERT INTO bot_server_grants VALUES (?,?,?,?)",
                                [(key[0], key[1], g["server_id"], g["role"]) for g in grants])
             if kind == "user":
+                # A later return to unrestricted access must require a fresh SSH grant.
+                db.execute("DELETE FROM ssh_grants WHERE user_id=?", key)
                 db.execute("""UPDATE jobs SET state='cancelled',command='',completed_at=?
                     WHERE source='web' AND state='queued' AND session_token_hash IN
                     (SELECT token_hash FROM sessions WHERE user_id=?)""", (now, key[0]))

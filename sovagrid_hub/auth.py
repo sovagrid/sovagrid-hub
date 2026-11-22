@@ -207,8 +207,10 @@ class AccountStore:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("""SELECT g.expires_at AS grant_expires,g.user_revision,u.*
                                 FROM ssh_grants AS g JOIN hub_users AS u ON u.id=g.user_id
-                                WHERE g.grant_hash=?""", (grant_hash,)).fetchone()
-            # Consume the proof even when its account or revision changed.
+                                LEFT JOIN user_server_policies AS p ON p.user_id=u.id
+                                WHERE g.grant_hash=? AND (p.mode IS NULL OR p.mode='all')""",
+                             (grant_hash,)).fetchone()
+            # Consume the proof even when its account or access has changed.
             db.execute("DELETE FROM ssh_grants WHERE grant_hash=?", (grant_hash,))
             if (row is None or row["grant_expires"] <= now or not row["enabled"] or
                     row["role"] != "admin" or row["revision"] != row["user_revision"]):
