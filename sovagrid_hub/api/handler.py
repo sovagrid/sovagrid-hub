@@ -11,7 +11,7 @@ from .. import __version__
 from .application import HubApp
 from .transport import HTTPTransportMixin
 from .routes.accounts import AccountRoutes
-from .routes.mfa import MfaRoutes
+from .routes.sessions import SessionRoutes
 from .routes.updates import UpdateRoutes
 from .routes.web_settings import WebSettingsRoutes
 from .routes.host_backups import HostBackupRoutes
@@ -31,7 +31,7 @@ from .routes.diagnostics import DiagnosticRoutes
 
 class HubHandler(
     AccountRoutes,
-    MfaRoutes,
+    SessionRoutes,
     UpdateRoutes,
     WebSettingsRoutes,
     HostBackupRoutes,
@@ -70,7 +70,7 @@ class HubHandler(
             return
         if self._get_access(url):
             return
-        if self._get_mfa(url):
+        if self._get_session(url):
             return
         if self._enrollment_get(url):
             return
@@ -86,8 +86,7 @@ class HubHandler(
             return
         if self._get_detailed_metrics(url):
             return
-        readable = url.path in ("/api/v1/session", "/api/v1/session/access",
-                                "/api/v1/servers", "/api/v1/incidents",
+        readable = url.path in ("/api/v1/servers", "/api/v1/incidents",
                                 "/api/v1/monitoring/settings",
                                 "/api/v1/monitoring/pressure-settings",
                                 "/api/v1/monitoring/inode-settings", "/api/v1/vpn") or re.fullmatch(
@@ -132,7 +131,7 @@ class HubHandler(
             return
         if self._post_host_backups(path):
             return
-        if self._post_ssh_grant(path):
+        if self._post_session(url):
             return
         if self._post_backups(path):
             return
@@ -142,16 +141,11 @@ class HubHandler(
             return
         if self._checks_post(path):
             return
-        if self._post_login(path):
-            return
-        if self._post_mfa(path):
-            return
         if self._post_agent_reports(path):
             return
         if self._post_agent_relays(path):
             return
-        role = ("viewer" if path in ("/api/v1/admin/password", "/api/v1/session/password") else
-                "operator" if re.fullmatch(r"/api/v1/incidents/[^/]+/ack", path) else "admin")
+        role = "operator" if re.fullmatch(r"/api/v1/incidents/[^/]+/ack", path) else "admin"
         if not self._authenticated(role):
             return
         if self._post_accounts(path):
@@ -178,8 +172,9 @@ class HubHandler(
 
     def _delete(self):
         url = urlsplit(self.path)
-        path = url.path
-        if not self._authenticated("viewer" if path == "/api/v1/session" else "admin"):
+        if self._delete_session(url):
+            return
+        if not self._authenticated("admin"):
             return
         if self._delete_accounts(url):
             return
@@ -190,7 +185,5 @@ class HubHandler(
         if self._delete_telegram(url):
             return
         if self._delete_terminal(url):
-            return
-        if self._delete_session(url):
             return
         self._error(404, "Not found")

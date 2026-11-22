@@ -9,7 +9,8 @@
 | `transport.py` | Bounded JSON reads, response headers, authentication, request logging and exception mapping. |
 | `handler.py` | Ordered route dispatch and common role gates. |
 | `constants.py` | Request bounds and shared deployment identifiers. |
-| `routes/accounts.py`, `telegram.py` | Accounts, sessions, access policies and bot settings. |
+| `routes/sessions.py` | Password and SSH login, own session and password, logout and MFA. |
+| `routes/accounts.py`, `telegram.py` | Account administration, access policies and bot settings. |
 | `routes/agents.py`, `servers.py` | Enrollment, Agent maintenance, telemetry reports and server administration. |
 | `routes/monitoring.py`, `activity.py` | Checks, alert settings, incidents, job history and audit reads. |
 | `routes/relays.py` | Terminal and file relays, including their Agent endpoints. |

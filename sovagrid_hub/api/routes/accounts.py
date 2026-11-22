@@ -9,17 +9,6 @@ from urllib.parse import parse_qs, urlsplit
 
 
 class AccountRoutes:
-    def _send_login_session(self, result):
-        if isinstance(result, dict):
-            self._send(202, {"challenge": result})
-            return
-        token, _ = result
-        info = self.app.store.session_info(token)
-        if info is None:
-            self._error(401, "Unauthorized")
-        else:
-            self._send(200, {"token": token, **info})
-
     def _get_public(self, url) -> bool:
         if url.path == "/healthz":
             self._send(200, {"ok": True})
@@ -56,66 +45,8 @@ class AccountRoutes:
         return False
 
     def _get_accounts(self, url) -> bool:
-        if url.path == "/api/v1/session":
-            info = self.app.store.session_info(self._token())
-            if info is None:
-                self._error(401, "Unauthorized")
-            else:
-                self._send(200, info)
-            return True
-        if url.path == "/api/v1/session/access":
-            self._send(200, {"access": self.app.store.own_access_summary(self._token())})
-            return True
         if url.path == "/api/v1/users":
             self._send(200, {"users": self.app.store.users(session_token=self._token())})
-            return True
-        return False
-
-    def _post_ssh_grant(self, path) -> bool:
-        if path == "/api/v1/session/ssh-grant":
-            if urlsplit(self.path).query:
-                self._error(400, "Unexpected query parameters")
-                return True
-            data = self._body(max_size=128, reject_duplicate_keys=True)
-            if data is None:
-                return True
-            if not isinstance(data, dict) or set(data) != {"grant"}:
-                self._error(400, "Expected one SSH grant")
-                return True
-            state, result = self.app.redeem_ssh_grant(data["grant"], self._source_ip())
-            if state == "rate_limited":
-                self._error(429, "Too many SSH grant attempts")
-            elif state == "invalid":
-                self._error(401, "Invalid or expired SSH grant")
-            else:
-                self._send_login_session(result)
-            return True
-        return False
-
-    def _post_login(self, path) -> bool:
-        if path == "/api/v1/session":
-            data = self._body()
-            if data is None:
-                return True
-            if not isinstance(data, dict) or not isinstance(data.get("username"), str) or not isinstance(data.get("password"), str):
-                self._error(400, "Expected username and password")
-                return True
-            if len(data["password"]) > 1024 or len(data["username"]) > 80:
-                self._error(400, "Invalid credentials")
-                return True
-            try:
-                data["password"].encode("utf-8")
-                data["username"].encode("utf-8")
-            except UnicodeError:
-                self._error(400, "Invalid credentials")
-                return True
-            state, result = self.app.login(data["username"], data["password"], self._source_ip())
-            if state == "rate_limited":
-                self._error(429, "Too many login attempts")
-            elif state == "invalid":
-                self._error(401, "Invalid credentials")
-            else:
-                self._send_login_session(result)
             return True
         return False
 
@@ -154,41 +85,6 @@ class AccountRoutes:
             else:
                 self._send(200, self.app.close_revoked(result))
             return True
-        if path in ("/api/v1/admin/password", "/api/v1/session/password"):
-            data = self._body()
-            if data is None:
-                return True
-            if (not isinstance(data, dict) or set(data) != {"current_password", "new_password"}
-                    or not isinstance(data["current_password"], str)
-                    or not isinstance(data["new_password"], str)):
-                self._error(400, "Expected current_password and new_password")
-                return True
-            old_password, new_password = data["current_password"], data["new_password"]
-            if not old_password or len(old_password) > 1024:
-                self._error(400, "Current password is required")
-                return True
-            try:
-                old_password.encode("utf-8")
-                new_password.encode("utf-8")
-            except UnicodeError:
-                self._error(400, "Passwords must contain valid Unicode text")
-                return True
-            if not 12 <= len(new_password) <= 1024 or not new_password.strip():
-                self._error(400, "New password must contain 12–1024 characters and not be blank")
-                return True
-            if old_password == new_password:
-                self._error(400, "New password must differ from current password")
-                return True
-            state = self.app.change_password(self._token(), old_password, new_password, self._source_ip())
-            if state == "rate_limited":
-                self._error(429, "Too many password attempts; retry after 30 seconds")
-            elif state == "unauthorized":
-                self._error(401, "Unauthorized")
-            elif state == "invalid":
-                self._error(403, "Current password is incorrect")
-            else:
-                self._send(200, {"changed": True, "sessions_revoked": True})
-            return True
         return False
 
     def _delete_accounts(self, url) -> bool:
@@ -210,16 +106,6 @@ class AccountRoutes:
                 self._error(404, "User not found")
             else:
                 self._send(200, self.app.close_revoked(result))
-            return True
-        return False
-
-    def _delete_session(self, url) -> bool:
-        path = url.path
-        if path == "/api/v1/session":
-            self.app.terminals.close_owner(self._terminal_owner())
-            self.app.files.close_owner(self._terminal_owner())
-            self.app.store.logout(self._token())
-            self._send(200, {"revoked": True})
             return True
         return False
 
