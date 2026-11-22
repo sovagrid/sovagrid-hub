@@ -276,7 +276,7 @@ class AccountTests(unittest.TestCase):
         server, _ = self.server_with_incident()
         sid = server["id"]
         unaffected_hash = hashlib.sha256(self.owner.encode()).hexdigest()
-        original_access = self.store.terminal_access_valid
+        original_access = self.store.file_access_valid
         for index, (method, revoke_on_check) in enumerate((("GET", 1), ("GET", 2), ("DELETE", 1))):
             with self.subTest(method=method, revoke_on_check=revoke_on_check):
                 user, token = self.create("racing-admin-" + str(index), "admin")
@@ -296,7 +296,7 @@ class AccountTests(unittest.TestCase):
                                 {"revision": user["revision"], "role": "viewer"}, session_token=self.owner))
                     return original_access(owner_hash, server_id)
 
-                with mock.patch.object(self.store, "terminal_access_valid",
+                with mock.patch.object(self.store, "file_access_valid",
                                        side_effect=demote_between_authentication_and_access):
                     status, _ = self.request(method,
                         f"/api/v1/servers/{sid}/files/operations/{revoked_operation['id']}", token)

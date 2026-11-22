@@ -166,6 +166,7 @@ class Store(
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, agent_token_hash TEXT NOT NULL,
                     created_at INTEGER NOT NULL, last_seen INTEGER,
                     remote_commands_enabled INTEGER NOT NULL DEFAULT 0,
+                    terminal_enabled INTEGER CHECK(terminal_enabled IN (0,1)),
                     management_revision INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE metrics (

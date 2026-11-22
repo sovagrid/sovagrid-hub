@@ -135,6 +135,7 @@ class HTTPTransportMixin:
                                          "/api/v1/public-web",
                                          "/api/v1/local-web",
                                          "/api/v1/agent-enrollments")) or
+                        (re.fullmatch(r"/api/v1/servers/[^/]+/agent-management/permissions", path) is not None) or
                         (path == "/api/v1/servers" and self.command == "POST") or
                         (path in ("/api/v1/monitoring/settings",
                                   "/api/v1/monitoring/pressure-settings",

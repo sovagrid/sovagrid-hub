@@ -29,8 +29,10 @@ class HubApp:
     def __init__(self, store: Store, telegram=None, trusted_proxies: set[str] | None = None,
                  vpn_status_path: str = "/vpn/status.json", backups=None, host_backups=None,
                  public_web=None, local_web=None, release_feed=None,
-                 external_agent_update=None):
+                 external_agent_update=None, *, independent_terminal_writes: bool = False):
         self.store = store
+        # Deployment must verify update and restore compatibility before enabling writes.
+        self.independent_terminal_writes = independent_terminal_writes is True
         # The image build pins this public digest. A missing or malformed pin
         # must never be reported as a compatible running Hub.
         manifest_digest = os.environ.get("SOVAGRID_BUNDLE_MANIFEST_SHA256", "")
@@ -41,7 +43,7 @@ class HubApp:
         self.vpn_status_path = vpn_status_path
         self.terminals = TerminalRegistry()
         self.files = FileRegistry()
-        # Serialize a lease grant with in-memory relay creation and disclosure.
+        # Serialize lease and permission changes with in-memory relay creation and disclosure.
         # SQLite separately serializes all command queue operations.
         self.agent_maintenance_lock = threading.Lock()
         self.agent_maintenance_epoch = secrets.token_hex(16)
@@ -71,6 +73,13 @@ class HubApp:
         self.login_attempts: dict[str, tuple[int, float, float]] = {}
         self.ssh_grant_attempts: dict[str, tuple[int, float, float]] = {}
         self.password_attempts: dict[str, tuple[int, float, float]] = {}
+
+    def close_disabled_relays(self, server_id: str, *, commands_enabled: bool, terminal_enabled: bool):
+        """Apply a committed permission change while holding agent_maintenance_lock."""
+        if not commands_enabled:
+            self.files.close_server(server_id)
+        if not terminal_enabled:
+            self.terminals.close_server(server_id, "permission_revoked")
 
     def grant_host_download(self, request_id: str, part: str, token: str,
                             source_ip: str) -> str:

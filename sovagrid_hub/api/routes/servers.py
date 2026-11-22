@@ -76,13 +76,17 @@ class ServerRoutes:
             if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
                 self._error(400, "Expected boolean enabled")
                 return True
-            if not self.app.store.set_remote_commands(match.group(1), data["enabled"], session_token=self._token()):
+            server_id = match.group(1)
+            commands_enabled = data["enabled"]
+            with self.app.agent_maintenance_lock:
+                updated = self.app.store.set_remote_commands(server_id, commands_enabled, session_token=self._token())
+                if updated:
+                    self.app.close_disabled_relays(server_id, commands_enabled=commands_enabled,
+                                                   terminal_enabled=self.app.store.server_terminal_enabled(server_id))
+            if not updated:
                 self._error(404, "Server not found")
             else:
-                if not data["enabled"]:
-                    self.app.terminals.close_server(match.group(1), "permission_revoked")
-                    self.app.files.close_server(match.group(1))
-                self._send(200, {"server_id": match.group(1), "remote_commands_enabled": data["enabled"]})
+                self._send(200, {"server_id": server_id, "remote_commands_enabled": commands_enabled})
             return True
         return False
 

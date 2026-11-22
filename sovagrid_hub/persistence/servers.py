@@ -11,6 +11,7 @@ import secrets
 import time
 import uuid
 
+from ..agent_management import terminal_access_policy
 from ..vpn_status import empty_vpn_status, project_vpn_status
 
 
@@ -27,16 +28,34 @@ class ServerStore:
                              (server_id,)).fetchone()
         return bool(row["remote_commands_enabled"]) if row else None
 
+    def server_terminal_enabled(self, server_id: str) -> bool | None:
+        with self.connection() as db:
+            row = db.execute("SELECT remote_commands_enabled,terminal_enabled FROM servers WHERE id=?",
+                             (server_id,)).fetchone()
+        return terminal_access_policy(row)["enabled"] if row else None
+
     def terminal_access_valid(self, token_hash: str, server_id: str,
                               now: int | None = None) -> bool:
+        return self._relay_access_valid(token_hash, server_id, now, terminal=True)
+
+    def file_access_valid(self, token_hash: str, server_id: str,
+                          now: int | None = None) -> bool:
+        return self._relay_access_valid(token_hash, server_id, now, terminal=False)
+
+    def _relay_access_valid(self, token_hash: str, server_id: str, now: int | None, *, terminal: bool) -> bool:
         """Check the login and server opt-in in one SQLite read snapshot."""
         now = int(time.time()) if now is None else now
         with self.connection() as db:
-            row = db.execute("""SELECT u.* FROM sessions AS s JOIN hub_users AS u ON u.id=s.user_id
+            db.execute("BEGIN")
+            row = db.execute("""SELECT u.*,v.remote_commands_enabled,v.terminal_enabled
+                FROM sessions AS s JOIN hub_users AS u ON u.id=s.user_id
                 JOIN servers AS v ON v.id=? WHERE s.token_hash=? AND s.expires_at>?
-                AND u.enabled=1 AND u.role='admin' AND v.remote_commands_enabled=1""",
+                AND u.enabled=1 AND u.role='admin'""",
                 (server_id, token_hash, now)).fetchone()
-            return row is not None and self._user_allowed(db, row, server_id, "admin")
+            if row is None:
+                return False
+            enabled = terminal_access_policy(row)["enabled"] if terminal else row["remote_commands_enabled"] == 1
+            return enabled and self._user_allowed(db, row, server_id, "admin")
 
     def create_server(self, name: str, now: int | None = None, *, session_token: str | None = None) -> dict:
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or not name.isprintable():
@@ -135,7 +154,8 @@ class ServerStore:
             maintenance = {row["server_id"]: dict(row) for row in db.execute(
                 """SELECT id, server_id, starts_at, ends_at, reason FROM maintenance_windows
                    WHERE cancelled_at IS NULL AND starts_at<=? AND ends_at>?""", (now, now))}
-            rows = db.execute("SELECT id, name, created_at, last_seen, remote_commands_enabled FROM servers ORDER BY name, id").fetchall()
+            rows = db.execute("""SELECT id,name,created_at,last_seen,remote_commands_enabled,terminal_enabled
+                FROM servers ORDER BY name,id""").fetchall()
             result = []
             for row in rows:
                 if visible is not None and row["id"] not in visible:
@@ -158,6 +178,7 @@ class ServerStore:
                                "access_role": access_role,
                                "maintenance": maintenance.get(row["id"]),
                                "remote_commands_enabled": bool(row["remote_commands_enabled"]),
+                               "terminal_access": terminal_access_policy(row),
                                "latest": sample})
             return result
 
@@ -171,8 +192,9 @@ class ServerStore:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             identity = self._require_server_session(db, session_token, server_id, "admin")
-            server = db.execute("SELECT id,remote_commands_enabled,management_revision FROM servers WHERE id=?", (server_id,)).fetchone()
+            server = db.execute("""SELECT id,remote_commands_enabled,terminal_enabled,management_revision
+                FROM servers WHERE id=?""", (server_id,)).fetchone()
             if server is None:
                 return False
-            self._write_command_gate(db, server, enabled, identity)
+            self._write_management_permissions(db, server, enabled, identity)
             return True

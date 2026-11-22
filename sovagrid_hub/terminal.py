@@ -179,6 +179,12 @@ class TerminalRegistry:
         with self._condition:
             return self._item(server_id, session_id).owner_hash
 
+    def starting_owner_hash(self, server_id: str, session_id: str) -> str | None:
+        with self._condition:
+            self._sweep()
+            item = self._sessions.get(session_id)
+            return item.owner_hash if item and item.server_id == server_id and item.state == "starting" else None
+
     def ready(self, server_id: str, session_id: str):
         with self._condition:
             item = self._item(server_id, session_id)

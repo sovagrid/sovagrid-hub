@@ -10,6 +10,8 @@ from ...auth import AuthenticationError
 from ...store import InvalidMetric
 from ...agent_maintenance import MaintenanceLeaseBusy, MaintenanceLeaseInvalid
 
+AGENT_MANAGEMENT_PATH = r"/api/v1/servers/([^/]+)/agent-management(/permissions)?"
+
 
 class AgentRoutes:
     def _get_agent_jobs(self, url) -> bool:
@@ -232,7 +234,7 @@ class AgentRoutes:
         return True
 
     def _agent_management_get(self, url):
-        match = re.fullmatch(r"/api/v1/servers/([^/]+)/agent-management", url.path)
+        match = re.fullmatch(AGENT_MANAGEMENT_PATH, url.path)
         if match is None and url.path != "/api/v1/agent-management":
             return False
         if not self._admin():
@@ -240,8 +242,13 @@ class AgentRoutes:
         try:
             if url.query:
                 raise ValueError("Unexpected Agent management query parameters")
-            result = (self.app.store.agent_management(match.group(1), session_token=self._token()) if match
-                      else self.app.store.agent_management_servers(session_token=self._token()))
+            if match is None:
+                result = self.app.store.agent_management_servers(session_token=self._token())
+            else:
+                server_id, permissions = match.groups()
+                read = (self.app.store.agent_management_permissions if permissions
+                        else self.app.store.agent_management)
+                result = read(server_id, session_token=self._token())
         except ValueError as exc:
             self._error(400, str(exc))
             return True
@@ -249,7 +256,7 @@ class AgentRoutes:
         return True
 
     def _agent_management_post(self, path):
-        match = re.fullmatch(r"/api/v1/servers/([^/]+)/agent-management", path)
+        match = re.fullmatch(AGENT_MANAGEMENT_PATH, path)
         if match is None:
             return False
         if not self._admin():
@@ -257,16 +264,25 @@ class AgentRoutes:
         if urlsplit(self.path).query:
             self._error(400, "Unexpected Agent management query parameters")
             return True
+        server_id, permissions = match.groups()
+        if permissions and not self.app.independent_terminal_writes:
+            self._error(503, "Independent terminal permission changes are unavailable")
+            return True
         payload = self._body(4096, reject_duplicate_keys=True)
         if payload is None:
             return True
+        save = (self.app.store.save_agent_management_permissions if permissions
+                else self.app.store.save_agent_management)
         try:
-            result = self.app.store.save_agent_management(match.group(1), payload, session_token=self._token())
+            with self.app.agent_maintenance_lock:
+                result = save(server_id, payload, session_token=self._token())
+                commands_enabled, terminal_enabled = (
+                    (result["commands_enabled"], result["terminal_access"]["enabled"])
+                    if permissions else (result["enabled"], result["enabled"]))
+                self.app.close_disabled_relays(server_id, commands_enabled=commands_enabled,
+                                               terminal_enabled=terminal_enabled)
         except ValueError as exc:
             self._error(400, str(exc))
             return True
-        if not result["enabled"]:
-            self.app.terminals.close_server(result["server_id"], "permission_revoked")
-            self.app.files.close_server(result["server_id"])
         self._send(200, result)
         return True
