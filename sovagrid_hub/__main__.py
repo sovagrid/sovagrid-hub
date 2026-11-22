@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from .http_api import HubApp, make_server
+from .monitoring_sources import load_monitoring_catalog
 from .store import Store
 from .telegram_runtime import TelegramRuntime
 
@@ -31,6 +32,8 @@ def main(argv=None):
     serve.add_argument("--trusted-proxy", action="append", default=[], help="IPv4 proxy address allowed to set the client-IP header")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--telegram-token-file", help="Managed data token path, or legacy external read-only token file")
+    serve.add_argument("--detailed-monitoring-sources-file", type=Path,
+                       help="Private installation-owned catalog for detailed metrics")
     serve.add_argument("--no-telegram-poll", action="store_true")
     serve.add_argument("--cpu-threshold", type=float, default=90)
     serve.add_argument("--memory-threshold", type=float, default=90)
@@ -101,9 +104,15 @@ def main(argv=None):
                   thresholds={"high_cpu": args.cpu_threshold, "high_memory": args.memory_threshold,
                               "high_disk": args.disk_threshold})
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    catalog = None
+    if args.detailed_monitoring_sources_file is not None:
+        try:
+            catalog = load_monitoring_catalog(args.detailed_monitoring_sources_file, store)
+        except (OSError, ValueError, RecursionError):
+            logging.warning("Detailed monitoring source catalog is unavailable")
     telegram = TelegramRuntime(store, args.db, args.telegram_token_file,
                                poll=not args.no_telegram_poll)
-    app = HubApp(store, telegram, set(args.trusted_proxy))
+    app = HubApp(store, telegram, set(args.trusted_proxy), monitoring_catalog=catalog)
     server = make_server(app, args.port, bind=args.bind)
     stop = threading.Event()
 

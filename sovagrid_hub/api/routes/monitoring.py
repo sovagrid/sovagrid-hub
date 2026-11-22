@@ -189,6 +189,8 @@ class MonitoringRoutes:
     def _put(self):
         self._body_auth = None
         url = urlsplit(self.path)
+        if self._monitoring_source(url):
+            return
         filesystem_match = re.fullmatch(r"/api/v1/servers/([^/]+)/filesystems/alerts", url.path)
         if filesystem_match:
             if not self._authenticated("admin") or not self._public_web_origin_ok():

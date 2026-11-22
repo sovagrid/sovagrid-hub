@@ -19,6 +19,7 @@ from .routes.relays import RelayRoutes
 from .routes.agents import AgentRoutes
 from .routes.servers import ServerRoutes
 from .routes.monitoring import MonitoringRoutes
+from .routes.monitoring_sources import MonitoringSourceRoutes
 from .routes.telegram import TelegramRoutes
 from .routes.vpn import VPNRoutes
 from .routes.controls import ControlRoutes
@@ -36,6 +37,7 @@ class HubHandler(
     AgentRoutes,
     ServerRoutes,
     MonitoringRoutes,
+    MonitoringSourceRoutes,
     TelegramRoutes,
     VPNRoutes,
     ControlRoutes,
@@ -71,6 +73,8 @@ class HubHandler(
         if self._get_agent_relays(url):
             return
         if self._get_agent_jobs(url):
+            return
+        if self._monitoring_source(url):
             return
         if self._get_detailed_metrics(url):
             return
@@ -108,7 +112,10 @@ class HubHandler(
 
     def _post(self):
         self._body_auth = None
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        if self._monitoring_source(url):
+            return
+        path = url.path
         if self._post_updates(path):
             return
         if self._post_agent_maintenance(path):

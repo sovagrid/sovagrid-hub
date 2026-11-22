@@ -31,12 +31,13 @@ class FixturePrometheus(BaseHTTPRequestHandler):
         label = re.search(r'server_id="([^"]+)"', options["query"][0])[1]
         start = int(options["start"][0])
         step = int(options["step"][0])
+        values = self.server.readings.get(label)
         rows = [
             {"metric": {"__name__": name, "server_id": label, "job": "fixture-private"},
-             "values": [[start, str(self.server.readings[label][index])],
+             "values": [[start, str(values[index])],
                         [start + step, "NaN"], [start + 2 * step, "1.5"]]}
             for index, name in enumerate(METRIC_NAMES)
-        ]
+        ] if values is not None else []
         code, body = self.server.rewrite(rows) if self.server.rewrite else (200, None)
         if body is None:
             body = json.dumps({"status": "success", "data": {"resultType": "matrix", "result": rows}}).encode()

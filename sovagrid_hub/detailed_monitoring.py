@@ -74,7 +74,7 @@ def _endpoint(origin):
     raise ValueError("Monitoring source requires HTTPS or loopback HTTP")
 
 
-def _object_without_duplicates(pairs):
+def unique_json_object(pairs):
     values = {}
     for key, value in pairs:
         if key in values:
@@ -88,6 +88,7 @@ class PrometheusSource:
 
     def __init__(self, origin, bindings, *, bearer_token=None):
         self._host, self._port, tls = _endpoint(origin)
+        self.origin_identity = (self._host, self._port, tls)
         self._tls = ssl.create_default_context() if tls else None
         if bearer_token is not None and (not tls or not isinstance(bearer_token, str)
                                          or not BEARER_TOKEN.fullmatch(bearer_token)):
@@ -104,6 +105,11 @@ class PrometheusSource:
         label = self._bindings.get(server_id)
         if label is None:
             raise DetailedMonitoringError(503, "Detailed monitoring is not configured for this server")
+        return self.read_target(label, window)
+
+    def read_target(self, label: str, window: MetricWindow) -> dict:
+        if not SOURCE_LABEL.fullmatch(label):
+            raise DetailedMonitoringError(400, "Invalid monitoring target label")
         if not self._requests.acquire(blocking=False):
             raise DetailedMonitoringError(429, "Too many detailed monitoring requests")
         try:
@@ -137,7 +143,7 @@ class PrometheusSource:
                 body = _read_bounded(response, deadline)
         finally:
             connection.close()
-        return json.loads(body, object_pairs_hook=_object_without_duplicates)
+        return json.loads(body, object_pairs_hook=unique_json_object)
 
 
 def _read_bounded(response, deadline):

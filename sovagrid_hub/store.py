@@ -95,6 +95,7 @@ from .persistence.servers import ServerStore
 from .persistence.settings import MonitoringSettingsStore
 from .persistence.telegram import TelegramStore
 from .persistence.telemetry import TelemetryStore
+from .persistence.monitoring_sources import MonitoringSourcesStore, migrate_monitoring_sources
 from .server_acl import ServerACLStore, migrate_server_acl
 from .telegram_outbox import TelegramOutboxStore, migrate_telegram_outbox
 
@@ -108,6 +109,7 @@ class Store(
     AgentManagementStore,
     TelegramOutboxStore,
     MonitoringSettingsStore,
+    MonitoringSourcesStore,
     AuditStore,
     ServerStore,
     MaintenanceStore,
@@ -298,6 +300,7 @@ class Store(
             migrate_agent_management(db)
             migrate_agent_maintenance(db)
             migrate_server_acl(db)
+            migrate_monitoring_sources(db)
             migrate_telegram_outbox(db)
             db.execute("""CREATE TABLE IF NOT EXISTS vpn_inventory (
                 server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
@@ -318,6 +321,7 @@ class Store(
             # can leave a new table that makes the next startup skip migration.
             db.execute("BEGIN IMMEDIATE")
             migrate_accounts(db)
+            migrate_monitoring_sources(db)
             db.execute("""CREATE TABLE IF NOT EXISTS audit_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
                 actor TEXT NOT NULL, action TEXT NOT NULL, server_id TEXT,
