@@ -13,6 +13,7 @@ import stat
 
 from .detailed_monitoring import (DetailedMonitoringError, MetricWindow,
                                   PrometheusSource, SOURCE_LABEL, unique_json_object)
+from .managed_monitoring import MANAGED_ORIGIN, MANAGED_SOURCE_ID
 
 
 SOURCE_ID = re.compile(r"[a-z][a-z0-9-]{0,39}")
@@ -60,17 +61,27 @@ class MonitoringCatalog:
             raise ValueError("Invalid monitoring source catalog")
         sources = [MetricsSource.from_config(source) for source in value["sources"]]
         self._sources = {source.id: source for source in sources}
+        self._managed = MetricsSource.from_config({"id": MANAGED_SOURCE_ID, "mode": "managed",
+                                                  "name": "SovaGrid Prometheus", "origin": MANAGED_ORIGIN})
         if (len(self._sources) != len(sources)
                 or len({source.reader.origin_identity for source in sources}) != len(sources)
+                or self._managed.id in self._sources
                 or sum(source.mode == "managed" for source in sources) > 1):
             raise ValueError("Duplicate monitoring source")
         self._store = store
 
+    def _active_sources(self):
+        if not self._store.managed_monitoring_status()["enabled"]:
+            return self._sources
+        existing = {key: source for key, source in self._sources.items()
+                    if source.mode == "existing" and source.reader.origin_identity != self._managed.reader.origin_identity}
+        return {self._managed.id: self._managed, **existing}
+
     def public_sources(self):
-        return [source.public() for source in self._sources.values()]
+        return [source.public() for source in self._active_sources().values()]
 
     def _matching_source(self, binding):
-        source = self._sources.get(binding["source_id"])
+        source = self._active_sources().get(binding["source_id"])
         return source if source is not None and source.fingerprint == binding["source_fingerprint"] else None
 
     def describe_binding(self, server_id, binding):
@@ -84,7 +95,7 @@ class MonitoringCatalog:
     def _validate(self, server_id, source_id, target):
         if not isinstance(source_id, str) or not SOURCE_ID.fullmatch(source_id):
             raise DetailedMonitoringError(400, "Invalid monitoring source identifier")
-        source = self._sources.get(source_id)
+        source = self._active_sources().get(source_id)
         if source is None:
             raise DetailedMonitoringError(503, "Monitoring source is not configured")
         if source.mode == "managed":
@@ -96,6 +107,8 @@ class MonitoringCatalog:
         current = MetricWindow.ending_now("1h")
         recent = MetricWindow(current.period, current.end - 60, current.end, current.step_seconds)
         available = [metric for metric, values in source.reader.read_target(target, recent).items() if values]
+        if self._active_sources().get(source_id) is not source:
+            raise DetailedMonitoringError(503, "Monitoring source is no longer configured")
         if not available:
             raise DetailedMonitoringError(422, "No recent metrics match this target")
         return source, target, available
@@ -128,7 +141,7 @@ class MonitoringCatalog:
             raise DetailedMonitoringError(503, "Detailed monitoring is not configured for this server")
         data = source.reader.read_target(binding["target"], window)
         current = self._store.detailed_monitoring_binding(server_id)
-        if current != binding:
+        if current != binding or self._matching_source(current) is not source:
             raise DetailedMonitoringError(503, "Detailed monitoring binding changed")
         return data
 

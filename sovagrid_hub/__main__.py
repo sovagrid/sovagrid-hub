@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from .http_api import HubApp, make_server
+from .managed_monitoring import require_host_monitoring_command
 from .monitoring_sources import load_monitoring_catalog
 from .store import Store
 from .telegram_runtime import TelegramRuntime
@@ -48,10 +49,23 @@ def main(argv=None):
     passwd = sub.add_parser("passwd", help="Change admin password and revoke sessions")
     passwd.add_argument("--username", default="admin")
     sub.add_parser("ssh-grant", help="Issue a short, one-use Hub login grant from a host-authorized one-shot container")
+    managed = sub.add_parser("monitoring-managed", help="Configure private Prometheus from a host-authorized container")
+    managed_sub = managed.add_subparsers(dest="monitoring_action", required=True)
+    managed_sub.add_parser("status")
+    managed_configure = managed_sub.add_parser("configure")
+    managed_configure.add_argument("--expected-revision", type=int, required=True)
+    managed_configure.add_argument("--exporter-token-sha256", required=True)
+    managed_disable = managed_sub.add_parser("disable")
+    managed_disable.add_argument("--expected-revision", type=int, required=True)
     args = parser.parse_args(argv)
     os.umask(0o077)
     if args.command == "ssh-grant" and (os.getpid() != 1 or os.getuid() != 10001 or os.geteuid() != 10001):
         parser.error("ssh-grant requires a host-authorized one-shot Hub container running as UID 10001")
+    if args.command == "monitoring-managed":
+        try:
+            require_host_monitoring_command()
+        except PermissionError as exc:
+            parser.error(str(exc))
     if args.command == "serve":
         if any(not 0 < x <= 100 for x in (args.cpu_threshold, args.memory_threshold, args.disk_threshold)):
             parser.error("Thresholds must be >0 and <=100")
@@ -79,6 +93,17 @@ def main(argv=None):
     store.migrate()
     if args.command == "ssh-grant":
         print(json.dumps(store.issue_ssh_grant(), separators=(",", ":")))
+        return
+    if args.command == "monitoring-managed":
+        try:
+            if args.monitoring_action == "status":
+                state = store.managed_monitoring_status()
+            else:
+                digest = args.exporter_token_sha256 if args.monitoring_action == "configure" else None
+                state = store.set_managed_monitoring(args.expected_revision, digest)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(state, separators=(",", ":")))
         return
     if args.command == "bot-user":
         if args.action == "add":

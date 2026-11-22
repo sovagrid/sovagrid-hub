@@ -38,6 +38,8 @@ The [detailed metrics endpoint](docs/contracts/detailed-monitoring.md) reads fix
 
 An installation can pass a root-owned catalog to `serve --detailed-monitoring-sources-file`. Its private JSON document uses `{"format":1,"sources":[...]}`. Each source defines `id`, `mode`, `name`, and `origin`, with an optional `bearer_token` for HTTPS. Set file mode to `0640` and assign the Hub service group for container reads. The catalog is loaded at Hub startup, and a missing or invalid catalog leaves detailed monitoring unavailable. The APIs expose names and IDs only. [Source settings contract](docs/contracts/monitoring-source-settings.md)
 
+The [managed Prometheus contract](docs/contracts/managed-monitoring-hub.md) lets Blueprint configure a local scraper through a host-authorized Hub container. Hub publishes only recent CPU, memory and disk gauges on an authenticated loopback endpoint. The Web API applies Hub server access rules when returning detailed series.
+
 ## Register a server
 
 Login using `POST /api/v1/session`, then call `POST /api/v1/servers` with `{"name":"my-ubuntu"}` and the session bearer token. Save the returned `id` and `agent_token` for the agent. See [API.md](API.md) for the complete contract. The Hub can run on the same Ubuntu machine that it monitors, but **it cannot send an offline alert if that entire machine or its network fails**. For that case, run an external watcher or another Hub elsewhere.

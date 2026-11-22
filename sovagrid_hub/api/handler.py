@@ -20,6 +20,7 @@ from .routes.agents import AgentRoutes
 from .routes.servers import ServerRoutes
 from .routes.monitoring import MonitoringRoutes
 from .routes.monitoring_sources import MonitoringSourceRoutes
+from .routes.managed_monitoring import ManagedMonitoringRoutes
 from .routes.telegram import TelegramRoutes
 from .routes.vpn import VPNRoutes
 from .routes.controls import ControlRoutes
@@ -38,6 +39,7 @@ class HubHandler(
     ServerRoutes,
     MonitoringRoutes,
     MonitoringSourceRoutes,
+    ManagedMonitoringRoutes,
     TelegramRoutes,
     VPNRoutes,
     ControlRoutes,
@@ -53,6 +55,8 @@ class HubHandler(
     def _get(self):
         url = urlsplit(self.path)
         if self._get_public(url):
+            return
+        if self._get_managed_scrape(url):
             return
         if self._get_updates(url):
             return
