@@ -38,6 +38,12 @@ Configure optional HTTP/HTTPS, TCP and DNS A/AAAA checks in **Web → Обзор
 
 Docker container alarms are separately opt-in per server. An administrator selects up to 12 exact container names from a fresh complete Docker inventory and chooses whether stopped, unhealthy, or missing should alert. Each rule uses a compare-and-swap revision and a 0–24 hour confirmation hold. A stale, partial or unavailable inventory cannot claim recovery; repeated collector snapshots do not advance a pending alert. The same maintenance-aware Telegram outbox delivers confirmed incidents without including container names in the message. See [API.md](API.md) for the `GET`/`PUT /api/v1/servers/{id}/containers/alerts` contract. No Docker control permission is needed for read-only monitoring.
 
+The [detailed metrics endpoint](docs/contracts/detailed-monitoring.md) reads fixed CPU, memory and disk series from a trusted Prometheus-compatible source and checks server access before and after each fetch. It stays unavailable in a standard installation until a source and server bindings can be provisioned. The existing metrics and notifications remain available through their existing APIs.
+
+An installation can pass a root-owned catalog to `serve --detailed-monitoring-sources-file`. Its private JSON document uses `{"format":1,"sources":[...]}`. Each source defines `id`, `mode`, `name`, and `origin`, with an optional `bearer_token` for HTTPS. Set file mode to `0640` and assign the Hub service group for container reads. The catalog is loaded at Hub startup, and a missing or invalid catalog leaves detailed monitoring unavailable. The APIs expose names and IDs only. [Source settings contract](docs/contracts/monitoring-source-settings.md)
+
+The [managed Prometheus contract](docs/contracts/managed-monitoring-hub.md) lets Blueprint configure a local scraper through a host-authorized Hub container. Hub publishes only recent CPU, memory and disk gauges on an authenticated loopback endpoint. The Web API applies Hub server access rules when returning detailed series.
+
 ## Register a server
 
 Login using `POST /api/v1/session`, then call `POST /api/v1/servers` with `{"name":"my-ubuntu"}` and the session bearer token. Save the returned `id` and `agent_token` for the agent. See [API.md](API.md) for the complete contract. The Hub can run on the same Ubuntu machine that it monitors, but **it cannot send an offline alert if that entire machine or its network fails**. For that case, run an external watcher or another Hub elsewhere.

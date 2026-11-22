@@ -22,6 +22,7 @@ from ..backup_client import (
 )
 from ..public_settings import PublicSettingsClient, PANEL_PATH, validate_config as public_config
 from ..local_settings import LocalSettingsClient, validate_config as local_config
+from ..monitoring_sources import MonitoringCatalog
 from .constants import BUNDLE_MANIFEST_SHA256, DEFAULT_PANEL_PATH
 
 
@@ -29,10 +30,13 @@ class HubApp:
     def __init__(self, store: Store, telegram=None, trusted_proxies: set[str] | None = None,
                  vpn_status_path: str = "/vpn/status.json", backups=None, host_backups=None,
                  public_web=None, local_web=None, release_feed=None,
-                 external_agent_update=None, *, independent_terminal_writes: bool = False):
+                 external_agent_update=None, *, independent_terminal_writes: bool = False,
+                 detailed_monitoring=None, monitoring_catalog=None):
         self.store = store
         # Deployment must verify update and restore compatibility before enabling writes.
         self.independent_terminal_writes = independent_terminal_writes is True
+        self.monitoring_catalog = monitoring_catalog or MonitoringCatalog(store, {"format": 1, "sources": []})
+        self.detailed_monitoring = detailed_monitoring if detailed_monitoring is not None else self.monitoring_catalog
         # The image build pins this public digest. A missing or malformed pin
         # must never be reported as a compatible running Hub.
         manifest_digest = os.environ.get("SOVAGRID_BUNDLE_MANIFEST_SHA256", "")
