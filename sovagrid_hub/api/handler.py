@@ -11,6 +11,7 @@ from .. import __version__
 from .application import HubApp
 from .transport import HTTPTransportMixin
 from .routes.accounts import AccountRoutes
+from .routes.mfa import MfaRoutes
 from .routes.updates import UpdateRoutes
 from .routes.web_settings import WebSettingsRoutes
 from .routes.host_backups import HostBackupRoutes
@@ -28,6 +29,7 @@ from .routes.diagnostics import DiagnosticRoutes
 
 class HubHandler(
     AccountRoutes,
+    MfaRoutes,
     UpdateRoutes,
     WebSettingsRoutes,
     HostBackupRoutes,
@@ -61,6 +63,8 @@ class HubHandler(
         if self._get_backups(url):
             return
         if self._get_access(url):
+            return
+        if self._get_mfa(url):
             return
         if self._enrollment_get(url):
             return
@@ -126,6 +130,8 @@ class HubHandler(
         if self._checks_post(path):
             return
         if self._post_login(path):
+            return
+        if self._post_mfa(path):
             return
         if self._post_agent_reports(path):
             return

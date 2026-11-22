@@ -1,5 +1,7 @@
 # SovaGrid API v1
 
+[Second-factor settings and login](docs/contracts/hub-mfa.md) describe the additive session API for protected accounts.
+
 The public HTTPS origin is provided by a reverse proxy. The Hub itself listens on `127.0.0.1:8765` over HTTP by default; `serve --bind` changes its IPv4 listen address for a closed Docker bridge network. Do not expose the Hub port directly. All paths below are relative to the HTTPS origin. Request and response bodies are JSON, timestamps are Unix seconds UTC, and all JSON responses use `Cache-Control: no-store`. Request reads time out after 10 seconds. The default JSON body limit is 16 KiB; check configuration allows 32 KiB, while check claim/run/result and Agent enrollment bodies allow 4 KiB. Binary file-transfer limits are documented separately below.
 
 Hub account authentication: `Authorization: Bearer <session token>`. Agent authentication: `Authorization: Bearer <server-specific agent token>`. These token types are separate and never appear in URLs. Password-login Hub sessions expire after eight hours; root SSH grant sessions expire after one hour. Both are bound to one enabled account on this Hub. The Hub stores SHA-256 hashes of random tokens, never the tokens themselves. Clients must keep the returned tokens in secure device storage or only in memory.

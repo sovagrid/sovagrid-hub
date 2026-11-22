@@ -35,6 +35,7 @@ import uuid
 
 from .amnezia_actions import TARGETS as AMNEZIA_TARGETS
 from .amnezia_actions import status_command as amnezia_status_command
+from .mfa import EPHEMERAL_TABLES
 from .service_actions import status_command as service_status_command
 
 
@@ -341,6 +342,9 @@ class HubBackups:
                     if total * page_size > MAX_DATABASE_BYTES:
                         raise BackupError("SIZE_LIMIT")
                 db.backup(copy, pages=256, progress=progress, sleep=0.05)
+                with copy:
+                    copy.execute("PRAGMA secure_delete=ON")
+                    _delete_mfa_ephemera(copy)
         os.chmod(output, 0o600)
         if expected is None:
             token_after_source = self._token_source(data_dir)
@@ -744,7 +748,9 @@ class HubBackups:
             target, manifest_raw = self._restore_target(target_id)
             self._source_fingerprint()
             self._require_compatible_token(target_id, target)
+            _require_unprotected_snapshot(self.layout.backups / target_id / "hub.sqlite")
             safety = self.create()
+            _require_unprotected_snapshot(self.layout.backups / safety["id"] / "hub.sqlite")
             source_files = self._source_fingerprint()
             self._require_offline()
             identity = str(uuid.uuid4())
@@ -824,6 +830,7 @@ class HubBackups:
             for name in ("sessions", "ssh_grants"):
                 if name in tables:
                     db.execute(f"DELETE FROM {name}")
+            _delete_mfa_ephemera(db)
             if "bot_pairing_requests" in tables:
                 db.execute("DELETE FROM bot_pairing_requests WHERE state='pending'")
             if "incident_outbox" in tables:
@@ -932,6 +939,8 @@ class HubBackups:
             if self._source_fingerprint() != plan["source_files"]:
                 raise BackupError("RESTORE_SOURCE_CHANGED")
             self._require_compatible_token(plan["target_id"], target)
+            for identity in (plan["target_id"], plan["safety_id"]):
+                _require_unprotected_snapshot(self.layout.backups / identity / "hub.sqlite")
             stage, restored_files = self._copy_restore_target(plan_id, plan, target)
             try:
                 plan["restored_files"] = restored_files
@@ -1040,6 +1049,25 @@ def _canonical_id(value: object) -> bool:
         return isinstance(value, str) and str(uuid.UUID(value)) == value
     except (ValueError, AttributeError):
         return False
+
+
+def _delete_mfa_ephemera(db) -> None:
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for name in EPHEMERAL_TABLES:
+        if name in tables:
+            db.execute(f"DELETE FROM {name}")
+
+
+def _require_unprotected_snapshot(path: Path) -> None:
+    """Defer applying protected snapshots until restore can preserve MFA policy and key."""
+    try:
+        with closing(sqlite3.connect(_sqlite_uri(path, "mode=ro&immutable=1"),
+                                     uri=True, timeout=5)) as db:
+            table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mfa_factors'").fetchone()
+            if table and db.execute("SELECT 1 FROM mfa_factors LIMIT 1").fetchone():
+                raise BackupError("MFA_RESTORE_UNSUPPORTED")
+    except sqlite3.Error as exc:
+        raise BackupError("DATABASE_INTEGRITY") from exc
 
 
 def _check_database(path: Path) -> None:
