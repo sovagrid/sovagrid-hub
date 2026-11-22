@@ -7,7 +7,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+from contextlib import closing
+from pathlib import Path
 import re
+import sqlite3
 import time
 
 from .detailed_monitoring import DetailedMonitoringError, METRIC_NAMES, valid_server_id
@@ -33,16 +36,30 @@ def migrate_managed_monitoring(db):
         exporter_token_sha256 TEXT CHECK(exporter_token_sha256 IS NULL OR length(exporter_token_sha256)=64))""")
 
 
-class ManagedMonitoringStore:
-    @staticmethod
-    def _managed_monitoring_row(db):
-        return db.execute("SELECT revision,exporter_token_sha256 FROM managed_monitoring WHERE singleton=1").fetchone()
+def _managed_monitoring_row(db):
+    return db.execute("SELECT revision,exporter_token_sha256 FROM managed_monitoring WHERE singleton=1").fetchone()
 
+
+def _status(row):
+    return ({"enabled": row["exporter_token_sha256"] is not None, "revision": row["revision"]}
+            if row is not None else {"enabled": False, "revision": 0})
+
+
+def read_managed_monitoring_status(db_path):
+    """Read live state without running migrations or opening a writable SQLite connection."""
+    try:
+        uri = Path(db_path).absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=4)) as db:
+            db.row_factory = sqlite3.Row
+            return _status(_managed_monitoring_row(db))
+    except sqlite3.Error:
+        raise ValueError("Managed monitoring status unavailable") from None
+
+
+class ManagedMonitoringStore:
     def managed_monitoring_status(self):
         with self.connection() as db:
-            row = self._managed_monitoring_row(db)
-            return ({"enabled": row["exporter_token_sha256"] is not None, "revision": row["revision"]}
-                    if row is not None else {"enabled": False, "revision": 0})
+            return _status(_managed_monitoring_row(db))
 
     def set_managed_monitoring(self, revision, digest):
         require_host_monitoring_command()
@@ -52,7 +69,7 @@ class ManagedMonitoringStore:
             raise ValueError("Expected a lowercase SHA-256 digest")
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = self._managed_monitoring_row(db)
+            row = _managed_monitoring_row(db)
             current_revision = row["revision"] if row is not None else 0
             old_digest = row["exporter_token_sha256"] if row is not None else None
             if current_revision != revision:
@@ -67,7 +84,7 @@ class ManagedMonitoringStore:
             return {"enabled": digest is not None, "revision": current_revision}
 
     def _require_scrape_bearer(self, db, authorization):
-        row = self._managed_monitoring_row(db)
+        row = _managed_monitoring_row(db)
         digest = row["exporter_token_sha256"] if row is not None else None
         if digest is None:
             raise DetailedMonitoringError(404, "Not found")

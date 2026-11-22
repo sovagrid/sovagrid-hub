@@ -75,7 +75,8 @@ class ManagedMonitoringTests(unittest.TestCase):
         with (mock.patch("sovagrid_hub.managed_monitoring.os.getpid", return_value=2),
               redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
             main(["--db", str(self.path), "monitoring-managed", "status"])
-        self.assertEqual(self.run_cli("status"), {"enabled": False, "revision": 0})
+        with mock.patch("sovagrid_hub.store.Store.migrate", side_effect=AssertionError("read-only status")):
+            self.assertEqual(self.run_cli("status"), {"enabled": False, "revision": 0})
         self.assertEqual(self.configure(), {"enabled": True, "revision": 1})
         self.assertEqual(self.configure(1), {"enabled": True, "revision": 1})
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

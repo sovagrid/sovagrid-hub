@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from .http_api import HubApp, make_server
-from .managed_monitoring import require_host_monitoring_command
+from .managed_monitoring import read_managed_monitoring_status, require_host_monitoring_command
 from .monitoring_sources import load_monitoring_catalog
 from .store import Store
 from .telegram_runtime import TelegramRuntime
@@ -90,17 +90,21 @@ def main(argv=None):
         return
     if not Path(args.db).exists():
         parser.error("Database does not exist; run init first")
+    if args.command == "monitoring-managed" and args.monitoring_action == "status":
+        try:
+            state = read_managed_monitoring_status(args.db)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(state, separators=(",", ":")))
+        return
     store.migrate()
     if args.command == "ssh-grant":
         print(json.dumps(store.issue_ssh_grant(), separators=(",", ":")))
         return
     if args.command == "monitoring-managed":
         try:
-            if args.monitoring_action == "status":
-                state = store.managed_monitoring_status()
-            else:
-                digest = args.exporter_token_sha256 if args.monitoring_action == "configure" else None
-                state = store.set_managed_monitoring(args.expected_revision, digest)
+            digest = args.exporter_token_sha256 if args.monitoring_action == "configure" else None
+            state = store.set_managed_monitoring(args.expected_revision, digest)
         except ValueError as exc:
             parser.error(str(exc))
         print(json.dumps(state, separators=(",", ":")))
