@@ -34,6 +34,8 @@ Configure optional HTTP/HTTPS, TCP and DNS A/AAAA checks in **Web → Обзор
 
 Docker container alarms are separately opt-in per server. An administrator selects up to 12 exact container names from a fresh complete Docker inventory and chooses whether stopped, unhealthy, or missing should alert. Each rule uses a compare-and-swap revision and a 0–24 hour confirmation hold. A stale, partial or unavailable inventory cannot claim recovery; repeated collector snapshots do not advance a pending alert. The same maintenance-aware Telegram outbox delivers confirmed incidents without including container names in the message. See [API.md](API.md) for the `GET`/`PUT /api/v1/servers/{id}/containers/alerts` contract. No Docker control permission is needed for read-only monitoring.
 
+The [detailed metrics endpoint](docs/contracts/detailed-monitoring.md) reads fixed CPU, memory and disk series from a trusted Prometheus-compatible source and checks server access before and after each fetch. It stays unavailable in a standard installation until a source and server bindings can be provisioned. The existing metrics and notifications remain available through their existing APIs.
+
 ## Register a server
 
 Login using `POST /api/v1/session`, then call `POST /api/v1/servers` with `{"name":"my-ubuntu"}` and the session bearer token. Save the returned `id` and `agent_token` for the agent. See [API.md](API.md) for the complete contract. The Hub can run on the same Ubuntu machine that it monitors, but **it cannot send an offline alert if that entire machine or its network fails**. For that case, run an external watcher or another Hub elsewhere.

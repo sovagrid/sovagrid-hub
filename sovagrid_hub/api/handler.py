@@ -72,6 +72,8 @@ class HubHandler(
             return
         if self._get_agent_jobs(url):
             return
+        if self._get_detailed_metrics(url):
+            return
         readable = url.path in ("/api/v1/session", "/api/v1/session/access",
                                 "/api/v1/servers", "/api/v1/incidents",
                                 "/api/v1/monitoring/settings",

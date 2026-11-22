@@ -8,10 +8,52 @@ import re
 from urllib.parse import parse_qs, urlsplit
 from ...store import InodeSettingsConflict, MonitoringSettingsConflict, PressureSettingsConflict
 from ...container_alerts import ContainerAlertConflict, ContainerAlertInventoryUnavailable
+from ...detailed_monitoring import DetailedMonitoringError, MetricWindow, PERIODS, valid_server_id
 from ...filesystem_alerts import FilesystemAlertConflict, FilesystemAlertInventoryUnavailable
 
 
 class MonitoringRoutes:
+    def _get_detailed_metrics(self, url) -> bool:
+        match = re.fullmatch(r"/api/v1/servers/([^/]+)/metrics/detailed", url.path)
+        if match is None:
+            return False
+        server_id = match.group(1)
+        if not valid_server_id(server_id):
+            self._error(400, "Invalid server identifier")
+            return True
+        if not self._authenticated("viewer"):
+            return True
+        if not self.app.store.server_exists(server_id):
+            self._error(404, "Server not found")
+            return True
+        try:
+            params = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+            period = params.get("period", ["1h"])[0]
+            if params.keys() - {"period"} or period not in PERIODS:
+                raise ValueError
+        except ValueError:
+            self._error(400, "Expected a single supported period")
+            return True
+        source = self.app.detailed_monitoring
+        if source is None:
+            self._error(503, "Detailed monitoring is not configured")
+            return True
+        window = MetricWindow.ending_now(period)
+        try:
+            series = source.read(server_id, window)
+        except DetailedMonitoringError as exc:
+            if self._authenticated("viewer"):
+                self._error(exc.status, str(exc))
+            return True
+        if not self._authenticated("viewer"):
+            return True
+        if not self.app.store.server_exists(server_id):
+            self._error(404, "Server not found")
+            return True
+        self._send(200, {"server_id": server_id, "period": window.period, "start": window.start,
+                         "end": window.end, "step_seconds": window.step_seconds, "series": series})
+        return True
+
     def _get_monitoring_settings(self, url) -> bool:
         if url.path == "/api/v1/monitoring/settings":
             self._send(200, {"settings": self.app.store.monitoring_settings()})

@@ -205,6 +205,10 @@ Cancellation changes the record to `state:"cancelled"`, revision `2`, and null `
 
 Cancellation and first metric use the same SQLite transaction boundary. If cancellation wins, subsequent/inflight old-token metric writes fail `401`; if the first metric wins, cancel fails `409` and preserves the working server. Neither an interrupted GUI nor late cancellation automatically deletes a server that has already connected. This API does not install packages, manage SSH accounts, stop tunnel processes or clean destination files; the separate installer must reconcile those marked artifacts explicitly. Existing Hub/Agent network exposure is unchanged.
 
+### Detailed metrics range
+
+See the [server-scoped detailed metrics contract](docs/contracts/detailed-monitoring.md) for the supported periods and response shape.
+
 ### Explicit HTTP, HTTPS, TCP and DNS availability checks
 
 No check or network target exists by default. An administrator saves up to 16 definitions for one enrolled server. Only that server's authenticated Agent receives the targets. Hub does not connect to them or enqueue shell commands. Checks do not require remote-command permission: two dedicated Agent workers probe independently of metric, terminal, file and command polling. Older Agents leave checks waiting; older Hubs return `404`/`405`, causing updated Agents to back off for five minutes without modifying metric payloads.

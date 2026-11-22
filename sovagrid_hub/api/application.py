@@ -29,8 +29,9 @@ class HubApp:
     def __init__(self, store: Store, telegram=None, trusted_proxies: set[str] | None = None,
                  vpn_status_path: str = "/vpn/status.json", backups=None, host_backups=None,
                  public_web=None, local_web=None, release_feed=None,
-                 external_agent_update=None):
+                 external_agent_update=None, detailed_monitoring=None):
         self.store = store
+        self.detailed_monitoring = detailed_monitoring
         # The image build pins this public digest. A missing or malformed pin
         # must never be reported as a compatible running Hub.
         manifest_digest = os.environ.get("SOVAGRID_BUNDLE_MANIFEST_SHA256", "")
