@@ -9,6 +9,17 @@ from urllib.parse import parse_qs, urlsplit
 
 
 class AccountRoutes:
+    def _send_login_session(self, result):
+        if isinstance(result, dict):
+            self._send(202, {"challenge": result})
+            return
+        token, _ = result
+        info = self.app.store.session_info(token)
+        if info is None:
+            self._error(401, "Unauthorized")
+        else:
+            self._send(200, {"token": token, **info})
+
     def _get_public(self, url) -> bool:
         if url.path == "/healthz":
             self._send(200, {"ok": True})
@@ -77,11 +88,7 @@ class AccountRoutes:
             elif state == "invalid":
                 self._error(401, "Invalid or expired SSH grant")
             else:
-                info = self.app.store.session_info(result[0])
-                if info is None:
-                    self._error(401, "Unauthorized")
-                else:
-                    self._send(200, {"token": result[0], **info})
+                self._send_login_session(result)
             return True
         return False
 
@@ -108,11 +115,7 @@ class AccountRoutes:
             elif state == "invalid":
                 self._error(401, "Invalid credentials")
             else:
-                info = self.app.store.session_info(result[0])
-                if info is None:
-                    self._error(401, "Unauthorized")
-                else:
-                    self._send(200, {"token": result[0], **info})
+                self._send_login_session(result)
             return True
         return False
 

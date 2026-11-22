@@ -34,6 +34,7 @@ SSH_GRANT_SCHEMA = """CREATE TABLE IF NOT EXISTS ssh_grants (
 )"""
 SSH_GRANT_TTL_SECONDS = 60
 SSH_SESSION_TTL_SECONDS = 3600
+PASSWORD_SESSION_TTL_SECONDS = 8 * 3600
 
 
 class AuthenticationError(PermissionError):
@@ -146,7 +147,24 @@ class AccountStore:
     def session_valid(self, token: str, now: int | None = None) -> bool:
         return self.session_info(token, now) is not None
 
-    def login(self, username: str, password: str, now: int | None = None) -> tuple[str, int] | None:
+    def _create_authenticated_session(self, db, user, login_kind: str, now: int) -> tuple[str, int]:
+        token = secrets.token_urlsafe(32)
+        expires = now + (SSH_SESSION_TTL_SECONDS if login_kind == "ssh" else PASSWORD_SESSION_TTL_SECONDS)
+        db.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
+        db.execute("INSERT INTO sessions(token_hash,expires_at,user_id) VALUES (?,?,?)",
+                   (hashlib.sha256(token.encode("ascii")).hexdigest(), expires, user["id"]))
+        if login_kind == "ssh":
+            self._audit(db, "ssh:root", "ssh_grant_redeemed", subject_id=user["id"],
+                        details={"username": user["username"]}, now=now)
+        else:
+            self._audit_account(db, user, "session_login", now=now)
+        return token, expires
+
+    def _finish_first_factor(self, db, user, login_kind, now):
+        challenge = self._new_mfa_challenge(db, user, login_kind, now)
+        return challenge if challenge is not None else self._create_authenticated_session(db, user, login_kind, now)
+
+    def login(self, username: str, password: str, now: int | None = None) -> tuple[str, int] | dict | None:
         if not isinstance(username, str) or not isinstance(password, str) or len(password) > 1024:
             return None
         now = int(time.time()) if now is None else now
@@ -159,13 +177,7 @@ class AccountStore:
                 return None
             if row is None or not row["enabled"] or not hmac.compare_digest(digest, row["password_hash"]):
                 return None
-            token = secrets.token_urlsafe(32)
-            expires = now + 8 * 3600
-            db.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
-            db.execute("INSERT INTO sessions(token_hash,expires_at,user_id) VALUES (?, ?, ?)",
-                       (hashlib.sha256(token.encode()).hexdigest(), expires, row["id"]))
-            self._audit_account(db, row, "session_login", now=now)
-            return token, expires
+            return self._finish_first_factor(db, row, "password", now)
 
     def issue_ssh_grant(self, now: int | None = None) -> dict:
         """Mint a grant only in the host-authorized one-shot Hub container.
@@ -196,8 +208,8 @@ class AccountStore:
                         details={"username": row["username"], "expires_at": expires}, now=now)
             return {"protocol": 1, "grant": grant, "expires_at": expires, "username": row["username"]}
 
-    def redeem_ssh_grant(self, grant: object, now: int | None = None) -> tuple[str, int] | None:
-        """Atomically consume a grant and bind a short session to its admin."""
+    def redeem_ssh_grant(self, grant: object, now: int | None = None) -> tuple[str, int] | dict | None:
+        """Atomically consume a grant and start a session or second-factor challenge."""
         if (not isinstance(grant, str) or len(grant) != 43 or
                 any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for ch in grant)):
             return None
@@ -215,14 +227,7 @@ class AccountStore:
             if (row is None or row["grant_expires"] <= now or not row["enabled"] or
                     row["role"] != "admin" or row["revision"] != row["user_revision"]):
                 return None
-            token = secrets.token_urlsafe(32)
-            expires = now + SSH_SESSION_TTL_SECONDS
-            db.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
-            db.execute("INSERT INTO sessions(token_hash,expires_at,user_id) VALUES (?,?,?)",
-                       (hashlib.sha256(token.encode("ascii")).hexdigest(), expires, row["id"]))
-            self._audit(db, "ssh:root", "ssh_grant_redeemed", subject_id=row["id"],
-                        details={"username": row["username"]}, now=now)
-            return token, expires
+            return self._finish_first_factor(db, row, "ssh", now)
 
     @staticmethod
     def _revision(value) -> int:
@@ -248,6 +253,9 @@ class AccountStore:
                          WHERE source='web' AND state='queued' AND session_token_hash IN
                          (SELECT token_hash FROM sessions WHERE user_id=?)""", (now, user_id)).rowcount
         db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        db.execute("DELETE FROM ssh_grants WHERE user_id=?", (user_id,))
+        db.execute("DELETE FROM mfa_challenges WHERE user_id=?", (user_id,))
+        db.execute("DELETE FROM mfa_setups WHERE user_id=?", (user_id,))
         return hashes, jobs, cancelled
 
     def users(self, *, session_token: str | None = None) -> list[dict]:

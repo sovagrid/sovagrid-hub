@@ -278,6 +278,7 @@ class ServerACLStore:
             if kind == "user":
                 # A later return to unrestricted access must require a fresh SSH grant.
                 db.execute("DELETE FROM ssh_grants WHERE user_id=?", key)
+                db.execute("DELETE FROM mfa_challenges WHERE user_id=? AND login_kind='ssh'", key)
                 db.execute("""UPDATE jobs SET state='cancelled',command='',completed_at=?
                     WHERE source='web' AND state='queued' AND session_token_hash IN
                     (SELECT token_hash FROM sessions WHERE user_id=?)""", (now, key[0]))

@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from ..auth import AuthenticationError, AuthorizationError, UserConflict, ROLES
 from ..checks import CheckError
 from ..enrollment import EnrollmentError
+from ..mfa import MfaError
 from ..server_acl import AccessConflict
 from .constants import MAX_BODY, READ_TIMEOUT_SECONDS
 
@@ -76,6 +77,9 @@ class HTTPTransportMixin:
                     result[key] = value
                 return result
             payload = json.loads(body, object_pairs_hook=unique_object if reject_duplicate_keys else None)
+            if payload is None:
+                self._error(400, "Expected a JSON request body")
+                return None
             # A client can send headers, wait while its bearer token is
             # revoked, then finish the body. Authorization at route entry is
             # not enough for POST endpoints with side effects.
@@ -94,7 +98,7 @@ class HTTPTransportMixin:
             self.connection.settimeout(READ_TIMEOUT_SECONDS)
             self._error(408, "Request body timeout")
             return None
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             self._error(400, "Invalid JSON")
             return None
 
@@ -179,7 +183,7 @@ class HTTPTransportMixin:
             self._error(409, str(exc))
         except AccessConflict as exc:
             self._error(409, str(exc))
-        except (CheckError, EnrollmentError) as exc:
+        except (CheckError, EnrollmentError, MfaError) as exc:
             self._error(exc.status, str(exc))
 
     def do_GET(self):

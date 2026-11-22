@@ -17,6 +17,7 @@ from pathlib import Path
 from .agent_maintenance import AgentMaintenanceStore, migrate_agent_maintenance
 from .agent_management import AgentManagementStore, migrate_agent_management
 from .auth import AccountStore, SESSION_SCHEMA, SSH_GRANT_SCHEMA, USER_SCHEMA, migrate_accounts
+from .mfa import MfaCrypto, MfaStore, migrate_mfa
 from .checks import CheckStore, migrate_checks
 from .container_alerts import migrate as migrate_container_alerts
 from .enrollment import EnrollmentStore, migrate_enrollments
@@ -103,6 +104,7 @@ class Store(
     AgentMaintenanceStore,
     ServerACLStore,
     AccountStore,
+    MfaStore,
     CheckStore,
     EnrollmentStore,
     AgentManagementStore,
@@ -118,8 +120,11 @@ class Store(
 ):
     """Public persistence facade composed from explicit domain mixins."""
 
-    def __init__(self, path: str | Path, *, offline_seconds: int = 120, thresholds: dict | None = None):
+    def __init__(self, path: str | Path, *, offline_seconds: int = 120, thresholds: dict | None = None,
+                 mfa_key: bytes | None = None, mfa_enrollment: bool = False):
         self.path = str(path)
+        self._mfa_crypto = MfaCrypto(mfa_key) if mfa_key is not None else None
+        self._mfa_enrollment = mfa_enrollment and self._mfa_crypto is not None
         self.offline_seconds = offline_seconds
         self.thresholds = DEFAULT_THRESHOLDS | (thresholds or {})
         # Process names are transient diagnostics. Keep only the newest report
@@ -299,6 +304,7 @@ class Store(
             migrate_agent_management(db)
             migrate_agent_maintenance(db)
             migrate_server_acl(db)
+            migrate_mfa(db)
             migrate_telegram_outbox(db)
             db.execute("""CREATE TABLE IF NOT EXISTS vpn_inventory (
                 server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
@@ -319,6 +325,7 @@ class Store(
             # can leave a new table that makes the next startup skip migration.
             db.execute("BEGIN IMMEDIATE")
             migrate_accounts(db)
+            migrate_mfa(db)
             db.execute("""CREATE TABLE IF NOT EXISTS audit_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
                 actor TEXT NOT NULL, action TEXT NOT NULL, server_id TEXT,

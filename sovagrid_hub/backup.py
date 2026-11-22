@@ -35,6 +35,7 @@ import uuid
 
 from .amnezia_actions import TARGETS as AMNEZIA_TARGETS
 from .amnezia_actions import status_command as amnezia_status_command
+from .mfa import EPHEMERAL_TABLES
 from .service_actions import status_command as service_status_command
 
 
@@ -341,6 +342,9 @@ class HubBackups:
                     if total * page_size > MAX_DATABASE_BYTES:
                         raise BackupError("SIZE_LIMIT")
                 db.backup(copy, pages=256, progress=progress, sleep=0.05)
+                with copy:
+                    copy.execute("PRAGMA secure_delete=ON")
+                    _delete_mfa_ephemera(copy)
         os.chmod(output, 0o600)
         if expected is None:
             token_after_source = self._token_source(data_dir)
@@ -536,7 +540,7 @@ class HubBackups:
             raise BackupError("INVALID_MANIFEST") from exc
         if (not isinstance(value, dict) or set(value) !=
                 {"format", "id", "created_at", "database", "telegram_token"} or
-                type(value["format"]) is not int or value["format"] not in (1, 2) or
+                type(value["format"]) is not int or value["format"] not in (1, 2, 3) or
                 value["id"] != identity or type(value["created_at"]) is not int or
                 not 1 <= value["created_at"] <= 253402300799 or
                 raw != _json_bytes(value)):
@@ -746,7 +750,9 @@ class HubBackups:
             target, manifest_raw = self._restore_target(target_id)
             self._source_fingerprint()
             self._require_compatible_token(target_id, target)
+            _require_unprotected_snapshot(self.layout.backups / target_id / "hub.sqlite")
             safety = self.create()
+            _require_unprotected_snapshot(self.layout.backups / safety["id"] / "hub.sqlite")
             self._require_compatible_terminal_policy(safety["id"], target)
             source_files = self._source_fingerprint()
             self._require_offline()
@@ -768,6 +774,8 @@ class HubBackups:
         target, raw = self._restore_target(plan["target_id"])
         if hashlib.sha256(raw).hexdigest() != plan["target_manifest_sha256"]:
             raise BackupError("RESTORE_TARGET_CHANGED")
+        for identity in (plan["target_id"], plan["safety_id"]):
+            _require_unprotected_snapshot(self.layout.backups / identity / "hub.sqlite")
         self._require_compatible_terminal_policy(plan["safety_id"], target)
         return plan, target
 
@@ -832,6 +840,7 @@ class HubBackups:
             for name in ("sessions", "ssh_grants"):
                 if name in tables:
                     db.execute(f"DELETE FROM {name}")
+            _delete_mfa_ephemera(db)
             if "bot_pairing_requests" in tables:
                 db.execute("DELETE FROM bot_pairing_requests WHERE state='pending'")
             if "incident_outbox" in tables:
@@ -1050,6 +1059,19 @@ def _canonical_id(value: object) -> bool:
         return False
 
 
+def _delete_mfa_ephemera(db) -> None:
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for name in EPHEMERAL_TABLES:
+        if name in tables:
+            db.execute(f"DELETE FROM {name}")
+
+
+def _require_unprotected_snapshot(path: Path) -> None:
+    """Defer applying protected snapshots until restore can preserve MFA policy and key."""
+    if _backup_format(path) == 3:
+        raise BackupError("MFA_RESTORE_UNSUPPORTED")
+
+
 def _check_database(path: Path) -> None:
     try:
         with closing(sqlite3.connect(_sqlite_uri(path, "mode=ro&immutable=1"),
@@ -1064,12 +1086,14 @@ def _check_database(path: Path) -> None:
 
 
 def _backup_format(path: Path) -> int:
-    # A newer format prevents an older Hub from restoring a snapshot with an
-    # explicit PTY denial and silently falling back to the command policy.
+    # Older readers must reject a snapshot whose security policy they cannot enforce.
     try:
         with closing(sqlite3.connect(_sqlite_uri(path, "mode=ro&immutable=1"),
                                      uri=True, timeout=5)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
+            mfa = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mfa_factors'").fetchone()
+            if mfa is not None and db.execute("SELECT 1 FROM mfa_factors LIMIT 1").fetchone():
+                return 3
             columns = {row[1] for row in db.execute("PRAGMA table_info(servers)")}
             if ("terminal_enabled" in columns and db.execute(
                     "SELECT 1 FROM servers WHERE terminal_enabled IS NOT NULL LIMIT 1").fetchone()):

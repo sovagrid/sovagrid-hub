@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from .http_api import HubApp, make_server
+from .mfa import read_key_file
 from .store import Store
 from .telegram_runtime import TelegramRuntime
 
@@ -39,6 +40,7 @@ def main(argv=None):
     serve.add_argument("--trusted-proxy", action="append", default=[], help="IPv4 proxy address allowed to set the client-IP header")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--telegram-token-file", help="Managed data token path, or legacy external read-only token file")
+    serve.add_argument("--mfa-key-file", type=Path, help="Private 32-byte key for existing second factors")
     serve.add_argument("--no-telegram-poll", action="store_true")
     serve.add_argument("--cpu-threshold", type=float, default=90)
     serve.add_argument("--memory-threshold", type=float, default=90)
@@ -53,10 +55,14 @@ def main(argv=None):
     passwd = sub.add_parser("passwd", help="Change admin password and revoke sessions")
     passwd.add_argument("--username", default="admin")
     sub.add_parser("ssh-grant", help="Issue a short, one-use Hub login grant from a host-authorized one-shot container")
+    mfa_reset = sub.add_parser("mfa-reset", help="Reset one account's second factor from a host-authorized one-shot container")
+    mfa_reset.add_argument("--username", required=True)
     args = parser.parse_args(argv)
     os.umask(0o077)
     if args.command == "ssh-grant" and (os.getpid() != 1 or os.getuid() != 10001 or os.geteuid() != 10001):
         parser.error("ssh-grant requires a host-authorized one-shot Hub container running as UID 10001")
+    if args.command == "mfa-reset" and (os.getpid() != 1 or os.getuid() != 10001 or os.geteuid() != 10001):
+        parser.error("mfa-reset requires a host-authorized one-shot Hub container running as UID 10001")
     if args.command == "serve":
         if any(not 0 < x <= 100 for x in (args.cpu_threshold, args.memory_threshold, args.disk_threshold)):
             parser.error("Thresholds must be >0 and <=100")
@@ -85,6 +91,11 @@ def main(argv=None):
     if args.command == "ssh-grant":
         print(json.dumps(store.issue_ssh_grant(), separators=(",", ":")))
         return
+    if args.command == "mfa-reset":
+        if not store.reset_mfa_locally(args.username):
+            parser.error("No configured second factor for that account")
+        print("Second factor reset; existing sessions revoked.")
+        return
     if args.command == "bot-user":
         if args.action == "add":
             if args.role is None:
@@ -105,9 +116,13 @@ def main(argv=None):
             parser.error("Current credentials are invalid")
         print("Password changed; existing sessions revoked.")
         return
-    store = Store(args.db, offline_seconds=args.offline_seconds,
+    try:
+        mfa_key = read_key_file(args.mfa_key_file) if args.mfa_key_file is not None else None
+        store = Store(args.db, offline_seconds=args.offline_seconds,
                   thresholds={"high_cpu": args.cpu_threshold, "high_memory": args.memory_threshold,
-                              "high_disk": args.disk_threshold})
+                              "high_disk": args.disk_threshold}, mfa_key=mfa_key)
+    except (OSError, ValueError, ImportError):
+        parser.error("MFA key or cryptographic dependency is unavailable")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     telegram = TelegramRuntime(store, args.db, args.telegram_token_file,
                                poll=not args.no_telegram_poll)

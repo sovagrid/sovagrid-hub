@@ -5,6 +5,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 RUN mkdir -p /run/secrets
+COPY requirements.txt /app/
+RUN python3 -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
 COPY --chown=10001:10001 sovagrid_hub /app/sovagrid_hub
 COPY LICENSE ATTRIBUTION.md NOTICE /app/
 
