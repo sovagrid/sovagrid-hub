@@ -518,7 +518,7 @@ class HubBackups:
                     raise BackupError("TOKEN_SOURCE_AMBIGUOUS")
                 token_size, token_hash = _digest(token_file, maximum=MAX_TOKEN_BYTES)
                 token = {"source": source, "size": token_size, "sha256": token_hash}
-        return {"format": 1, "id": identity, "created_at": int(time.time()),
+        return {"format": _backup_format(directory / "hub.sqlite"), "id": identity, "created_at": int(time.time()),
                 "database": {"size": db_size, "sha256": db_hash},
                 "telegram_token": token}
 
@@ -536,7 +536,7 @@ class HubBackups:
             raise BackupError("INVALID_MANIFEST") from exc
         if (not isinstance(value, dict) or set(value) !=
                 {"format", "id", "created_at", "database", "telegram_token"} or
-                type(value["format"]) is not int or value["format"] != 1 or
+                type(value["format"]) is not int or value["format"] not in (1, 2) or
                 value["id"] != identity or type(value["created_at"]) is not int or
                 not 1 <= value["created_at"] <= 253402300799 or
                 raw != _json_bytes(value)):
@@ -571,6 +571,8 @@ class HubBackups:
                  if expected_token is not None else set())):
             raise BackupError("UNEXPECTED_SNAPSHOT_FILE")
         _check_database(database)
+        if value["format"] != _backup_format(database):
+            raise BackupError("INVALID_MANIFEST")
         token_raw = (None if expected_token is None else
                      _read_file(token_path, self.root_uid, self.root_gid,
                                 0o600, MAX_TOKEN_BYTES))
@@ -745,6 +747,7 @@ class HubBackups:
             self._source_fingerprint()
             self._require_compatible_token(target_id, target)
             safety = self.create()
+            self._require_compatible_terminal_policy(safety["id"], target)
             source_files = self._source_fingerprint()
             self._require_offline()
             identity = str(uuid.uuid4())
@@ -765,7 +768,12 @@ class HubBackups:
         target, raw = self._restore_target(plan["target_id"])
         if hashlib.sha256(raw).hexdigest() != plan["target_manifest_sha256"]:
             raise BackupError("RESTORE_TARGET_CHANGED")
+        self._require_compatible_terminal_policy(plan["safety_id"], target)
         return plan, target
+
+    def _require_compatible_terminal_policy(self, safety_id: str, target: dict) -> None:
+        if target["format"] == 1 and _backup_format(self.layout.backups / safety_id / "hub.sqlite") == 2:
+            raise BackupError("TERMINAL_POLICY_RESTORE_UNSUPPORTED")
 
     def _require_compatible_token(self, target_id: str, target: dict) -> None:
         if target["telegram_token"] is None:
@@ -1051,6 +1059,22 @@ def _check_database(path: Path) -> None:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if not {"hub_users", "servers", "metrics", "jobs", "telegram_bot_info"} <= tables:
                 raise BackupError("DATABASE_SCHEMA")
+    except sqlite3.Error as exc:
+        raise BackupError("DATABASE_INTEGRITY") from exc
+
+
+def _backup_format(path: Path) -> int:
+    # A newer format prevents an older Hub from restoring a snapshot with an
+    # explicit PTY denial and silently falling back to the command policy.
+    try:
+        with closing(sqlite3.connect(_sqlite_uri(path, "mode=ro&immutable=1"),
+                                     uri=True, timeout=5)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(servers)")}
+            if ("terminal_enabled" in columns and db.execute(
+                    "SELECT 1 FROM servers WHERE terminal_enabled IS NOT NULL LIMIT 1").fetchone()):
+                return 2
+            return 1
     except sqlite3.Error as exc:
         raise BackupError("DATABASE_INTEGRITY") from exc
 

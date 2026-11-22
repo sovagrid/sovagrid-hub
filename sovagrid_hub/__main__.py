@@ -10,6 +10,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import signal
 import threading
 import time
@@ -18,6 +19,13 @@ from pathlib import Path
 from .http_api import HubApp, make_server
 from .store import Store
 from .telegram_runtime import TelegramRuntime
+
+
+def _independent_terminal_writes() -> bool:
+    """Only a managed build with the matching guard proof enables terminal writes."""
+    digest = os.environ.get("SOVAGRID_BUNDLE_MANIFEST_SHA256", "")
+    guard = os.environ.get("SOVAGRID_TERMINAL_GUARD_MANIFEST_SHA256", "")
+    return re.fullmatch(r"[0-9a-f]{64}", digest) is not None and guard == digest
 
 
 def main(argv=None):
@@ -103,7 +111,8 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     telegram = TelegramRuntime(store, args.db, args.telegram_token_file,
                                poll=not args.no_telegram_poll)
-    app = HubApp(store, telegram, set(args.trusted_proxy))
+    app = HubApp(store, telegram, set(args.trusted_proxy),
+                 independent_terminal_writes=_independent_terminal_writes())
     server = make_server(app, args.port, bind=args.bind)
     stop = threading.Event()
 

@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from sovagrid_hub.backup import BackupError, HubBackups, Layout, main
+from sovagrid_hub.__main__ import _independent_terminal_writes
 from sovagrid_hub.service_actions import status_command as service_status_command
 from sovagrid_hub.store import Store
 
@@ -191,6 +192,33 @@ class HubBackupTests(unittest.TestCase):
                              ("newer state",))
         self.assertIn(original, self.manager.list()["ids"])
         self.assertIn(plan["safety_id"], self.manager.list()["ids"])
+
+    def test_explicit_terminal_backup_cannot_be_read_as_legacy_or_replaced_by_legacy(self):
+        legacy = self.manager.create()["id"]
+        self.store.create_server("fixture")
+        with sqlite3.connect(self.layout.data / "hub.sqlite") as db:
+            db.execute("UPDATE servers SET terminal_enabled=0")
+        protected = self.manager.create()["id"]
+        receipt = self.layout.backups / protected / "manifest.json"
+        original = receipt.read_bytes()
+        self.assertEqual(json.loads(original)["format"], 2)
+        self.assertTrue(self.manager.verify(protected)["verified"])
+        plan = self.manager.plan_restore(protected)
+        self.assertEqual(plan["target_id"], protected)
+        with self.assertRaisesRegex(BackupError, "TERMINAL_POLICY_RESTORE_UNSUPPORTED"):
+            self.manager.plan_restore(legacy)
+        receipt.write_bytes(original.replace(b'"format":2', b'"format":1'))
+        with self.assertRaisesRegex(BackupError, "INVALID_MANIFEST"):
+            self.manager.verify(protected)
+
+    def test_terminal_write_activation_requires_same_verified_build_digest(self):
+        for build, guard, enabled in (("", "", False), ("a", "a", False),
+                                       ("a" * 64, "", False), ("a" * 64, "b" * 64, False),
+                                       ("a" * 64, "a" * 64, True)):
+            with self.subTest(guard=guard), mock.patch.dict(os.environ, {
+                    "SOVAGRID_BUNDLE_MANIFEST_SHA256": build,
+                    "SOVAGRID_TERMINAL_GUARD_MANIFEST_SHA256": guard}):
+                self.assertEqual(_independent_terminal_writes(), enabled)
 
     def test_restore_refuses_source_drift_after_review(self):
         target = self.manager.create()["id"]
