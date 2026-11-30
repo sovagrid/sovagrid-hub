@@ -12,6 +12,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 from sovagrid_hub.http_api import HubApp, make_server
@@ -93,7 +94,7 @@ class ProcessInventoryHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("GET", f"/api/v1/jobs/{job_id}", token=self.login("admin"))[0], 403)
         self.assertEqual(self.request("GET", f"/api/v1/jobs/{job_id}", token=viewer)[0], 403)
         self.assertEqual(self.request("GET", "/api/v1/jobs", token=self.admin)[1]["jobs"][0]["output"], "")
-        with sqlite3.connect(self.store.path) as db:
+        with closing(sqlite3.connect(self.store.path)) as db:
             row = db.execute("SELECT command,output FROM jobs WHERE id=?", (job_id,)).fetchone()
             self.assertEqual(row, ("", ""))
             self.assertNotIn("secret-worker", json.dumps(db.execute(
@@ -116,7 +117,7 @@ class ProcessInventoryHTTPTests(unittest.TestCase):
         result = self.request("GET", f"/api/v1/jobs/{job['id']}", token=self.admin)[1]["job"]
         self.assertEqual(result["state"], "failed")
         self.assertEqual(result["output"], "Process inventory response was invalid")
-        with sqlite3.connect(self.store.path) as db:
+        with closing(sqlite3.connect(self.store.path)) as db:
             self.assertEqual(db.execute("SELECT output FROM jobs WHERE id=?", (job["id"],)).fetchone()[0], "")
         with self.assertRaises(ValueError):
             validate_snapshot(malformed, 0, 1, hashlib.sha256(b"").hexdigest())

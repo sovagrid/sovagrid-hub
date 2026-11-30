@@ -8,6 +8,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 
 from sovagrid_hub.http_api import HubApp, make_server
@@ -116,7 +117,7 @@ class MaintenanceStoreTests(unittest.TestCase):
         self.assertFalse(self.store.alert_delivery_allowed(reminders[0], now=self.now))
 
     def test_migration_preserves_pending_alert_across_restart(self):
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DROP TABLE maintenance_deferred")
             db.execute("DROP TABLE maintenance_windows")
         self.store.migrate()

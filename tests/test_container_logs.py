@@ -13,6 +13,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -118,7 +119,7 @@ class ContainerLogHTTPTests(unittest.TestCase):
         self.assertTrue(shown["transient_output"])
         self.assertEqual(self.request("GET", f"/api/v1/jobs/{job_id}", token=self.login("admin"))[0], 403)
         self.assertEqual(self.notified, [])
-        with sqlite3.connect(self.store.path) as db:
+        with closing(sqlite3.connect(self.store.path)) as db:
             self.assertEqual(db.execute("SELECT command,output FROM jobs WHERE id=?", (job_id,)).fetchone(),
                              ("", ""))
             self.assertNotIn(secret, json.dumps(db.execute("SELECT details FROM audit_events").fetchall()))
@@ -140,7 +141,7 @@ class ContainerLogHTTPTests(unittest.TestCase):
         result = self.request("GET", f"/api/v1/jobs/{job['id']}", token=self.admin)[1]["job"]
         self.assertEqual(result["state"], "failed")
         self.assertEqual(result["output"], "Container log response was invalid")
-        with sqlite3.connect(self.store.path) as db:
+        with closing(sqlite3.connect(self.store.path)) as db:
             self.assertEqual(db.execute("SELECT output FROM jobs WHERE id=?", (job["id"],)).fetchone()[0], "")
 
 

@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 from sovagrid_hub.store import Store
@@ -212,7 +213,7 @@ class CheckAlertTests(unittest.TestCase):
     def test_additive_subject_migration_preserves_existing_incident(self):
         self.sample(self.t, down=True)
         identifier = self.store.incidents(state="firing")[0]["id"]
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("ALTER TABLE incidents DROP COLUMN subject")
         self.store.migrate()
         self.store.migrate()

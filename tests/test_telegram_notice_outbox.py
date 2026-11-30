@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 import urllib.error
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -153,7 +154,7 @@ class TelegramNoticeOutboxTests(unittest.TestCase):
         self.store.migrate()
         self.store.migrate()
         self.assertEqual(self.store.telegram_notice_pending_count(), 0)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db:
             self.assertIn("telegram_notice_due", {row[1] for row in
                           db.execute("PRAGMA index_list(telegram_notice_outbox)")})
 

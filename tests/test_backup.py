@@ -9,6 +9,7 @@ import stat
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from unittest import mock
 
 from sovagrid_hub.backup import BackupError, HubBackups, Layout, main
@@ -76,7 +77,7 @@ class HubBackupTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((snapshot / "manifest.json").stat().st_mode), 0o600)
         self.assertEqual(set(path.name for path in snapshot.iterdir()),
                          {"hub.sqlite", "manifest.json"})
-        with sqlite3.connect(snapshot / "hub.sqlite") as db:
+        with closing(sqlite3.connect(snapshot / "hub.sqlite")) as db:
             self.assertEqual(db.execute("SELECT value FROM backup_marker").fetchone(),
                              ("committed in WAL",))
 
@@ -169,7 +170,7 @@ class HubBackupTests(unittest.TestCase):
     def test_offline_restore_keeps_safety_snapshot_and_can_undo(self):
         self._token(value=TOKEN)
         original = self.manager.create()["id"]
-        with sqlite3.connect(self.layout.data / "hub.sqlite") as db:
+        with closing(sqlite3.connect(self.layout.data / "hub.sqlite")) as db, db:
             db.execute("CREATE TABLE restore_marker (value TEXT NOT NULL)")
             db.execute("INSERT INTO restore_marker VALUES ('newer state')")
         with mock.patch("sovagrid_hub.backup._exchange_directories",
@@ -187,7 +188,7 @@ class HubBackupTests(unittest.TestCase):
             self.assertFalse(undone["cleanup_pending"])
         self.assertEqual((self.layout.data / "telegram-bot-token").read_text(),
                          TOKEN + "\n")
-        with sqlite3.connect(self.layout.data / "hub.sqlite") as db:
+        with closing(sqlite3.connect(self.layout.data / "hub.sqlite")) as db:
             self.assertEqual(db.execute("SELECT value FROM restore_marker").fetchone(),
                              ("newer state",))
         self.assertIn(original, self.manager.list()["ids"])
@@ -196,7 +197,7 @@ class HubBackupTests(unittest.TestCase):
     def test_explicit_terminal_backup_cannot_be_read_as_legacy_or_replaced_by_legacy(self):
         legacy = self.manager.create()["id"]
         self.store.create_server("fixture")
-        with sqlite3.connect(self.layout.data / "hub.sqlite") as db:
+        with closing(sqlite3.connect(self.layout.data / "hub.sqlite")) as db, db:
             db.execute("UPDATE servers SET terminal_enabled=0")
         protected = self.manager.create()["id"]
         receipt = self.layout.backups / protected / "manifest.json"
@@ -223,7 +224,7 @@ class HubBackupTests(unittest.TestCase):
     def test_restore_refuses_source_drift_after_review(self):
         target = self.manager.create()["id"]
         plan = self.manager.plan_restore(target)
-        with sqlite3.connect(self.layout.data / "hub.sqlite") as db:
+        with closing(sqlite3.connect(self.layout.data / "hub.sqlite")) as db, db:
             db.execute("CREATE TABLE changed_after_review (id INTEGER)")
         with self.assertRaisesRegex(BackupError, "RESTORE_SOURCE_CHANGED"):
             self.manager.apply_restore(plan["plan_id"])
@@ -276,7 +277,7 @@ class HubBackupTests(unittest.TestCase):
         sid = server["id"]
         now = int(time.time())
         digest = hashlib.sha256(TOKEN.encode()).hexdigest()
-        with sqlite3.connect(self.layout.data / "hub.sqlite") as db:
+        with closing(sqlite3.connect(self.layout.data / "hub.sqlite")) as db, db:
             user = db.execute("SELECT id FROM hub_users LIMIT 1").fetchone()[0]
             db.execute("INSERT INTO sessions VALUES (?,?,?)", ("a" * 64, now + 3600, user))
             db.execute("INSERT INTO ssh_grants VALUES (?,?,?,?)",
@@ -318,14 +319,14 @@ class HubBackupTests(unittest.TestCase):
             db.execute("INSERT INTO telegram_update_cursors VALUES (?,?,?)",
                        (digest, 10, now - 100000))
         target = self.manager.create()["id"]
-        with sqlite3.connect(self.layout.data / "hub.sqlite") as db:
+        with closing(sqlite3.connect(self.layout.data / "hub.sqlite")) as db, db:
             db.execute("UPDATE telegram_update_cursors SET next_offset=25 WHERE token_hash=?",
                        (digest,))
         plan = self.manager.plan_restore(target)
         with mock.patch("sovagrid_hub.backup._exchange_directories",
                         side_effect=self._exchange_for_test):
             self.manager.apply_restore(plan["plan_id"])
-        with sqlite3.connect(self.layout.data / "hub.sqlite") as db:
+        with closing(sqlite3.connect(self.layout.data / "hub.sqlite")) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM ssh_grants").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT state,command FROM jobs WHERE id='queued-job'").fetchone(),

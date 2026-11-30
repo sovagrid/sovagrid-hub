@@ -11,6 +11,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -339,7 +340,7 @@ class TelegramSettingsTests(unittest.TestCase):
         old_db = self.data / "old-hub.sqlite"
         old_store = Store(old_db)
         old_store.initialize("admin", "long-test-password")
-        with sqlite3.connect(old_db) as db:
+        with closing(sqlite3.connect(old_db)) as db, db:
             db.execute("DROP TABLE bot_users")
             db.execute("""CREATE TABLE bot_users (
                        user_id INTEGER NOT NULL, chat_id INTEGER NOT NULL,

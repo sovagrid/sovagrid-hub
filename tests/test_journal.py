@@ -9,6 +9,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 from sovagrid_hub.http_api import HubApp, make_server
@@ -115,7 +116,7 @@ class JournalTests(unittest.TestCase):
         second_admin = self.admin()
         self.assertEqual(self.request("GET", f"/api/v1/jobs/{job_id}", token=second_admin)[0], 403)
         self.assertEqual(next(job for job in self.store.jobs() if job["id"] == job_id)["output"], "")
-        with sqlite3.connect(self.store.path) as db:
+        with closing(sqlite3.connect(self.store.path)) as db:
             self.assertEqual(db.execute("SELECT output FROM jobs WHERE id=?", (job_id,)).fetchone()[0], "")
         self.assertNotIn(secret, json.dumps(self.store.audit_events()))
         restarted = Store(self.store.path)

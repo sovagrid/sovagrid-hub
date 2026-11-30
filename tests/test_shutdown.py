@@ -16,6 +16,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import closing
 
 from sovagrid_hub.store import Store
 
@@ -58,7 +59,7 @@ class ShutdownTests(unittest.TestCase):
                 process.send_signal(signal.SIGTERM)
                 stdout, stderr = process.communicate(timeout=8)
                 self.assertEqual(process.returncode, 0, (stdout, stderr))
-                with sqlite3.connect(db) as connection:
+                with closing(sqlite3.connect(db)) as connection:
                     self.assertEqual(connection.execute("PRAGMA quick_check").fetchone()[0], "ok")
             finally:
                 if process.poll() is None:
