@@ -13,6 +13,7 @@ do not construct independent stores or open independent nested transactions.
 | `servers.py` | Server registration, Agent credentials, command opt-in and inventory projections; uses the existing account/ACL helpers. |
 | `telemetry.py` | Metric ingestion and history; owns the ingest transaction and updates transient snapshots after commit. |
 | `metric_incidents.py` | Metric-driven alert rules; uses the ingest connection and existing incident transitions. |
+| `check_incidents.py` | Reachability and TLS alert rules; uses the check result transaction and returns ordered incident transitions. |
 | `incidents.py` | Incident state, notification eligibility, maintenance-aware outbox leases and retries. |
 | `maintenance.py` | Server maintenance windows; quiets/releases notifications through the incident helpers. |
 | `jobs.py` | Command queue, exact broker-status evidence, leases and transient journal output; uses server authorization and Agent maintenance checks. |

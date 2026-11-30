@@ -20,6 +20,7 @@ import uuid
 from urllib.parse import urlsplit
 
 from .auth import AuthenticationError
+from .persistence.check_incidents import evaluate_check_incidents
 
 MAX_CHECKS = 16
 MAX_CA_CERT_DER = 1536
@@ -369,15 +370,9 @@ class CheckStore:
 
     def _retire_check_alert(self, db, server_id, check_id, now, name, *, tls_only=False):
         """An administrative change ends the old target without claiming recovery."""
-        kinds = ("tls:" + check_id,) if tls_only else ("check:" + check_id, "tls:" + check_id)
-        for kind in kinds:
-            event = self._set_incident(db, server_id, kind, False, now, subject=name)
-            if event is None:
-                continue
-            db.execute("DELETE FROM maintenance_deferred WHERE incident_id=?", (event["id"],))
-            db.execute("""UPDATE incident_outbox SET dropped_at=?, lease_until=NULL
-                          WHERE incident_id=? AND delivered_at IS NULL AND dropped_at IS NULL""",
-                       (now, event["id"]))
+        if not tls_only:
+            self._retire_incident(db, server_id, f"check:{check_id}", now, subject=name)
+        self._retire_incident(db, server_id, f"tls:{check_id}", now, subject=name)
 
     def check_config(self, server_id, *, session_token=None):
         with self.connection() as db:
@@ -576,38 +571,6 @@ class CheckStore:
             # both history and duplicate metadata independently of UI reads.
             db.execute("""DELETE FROM check_results WHERE server_id=? AND check_id=? AND id NOT IN
                 (SELECT id FROM check_results WHERE server_id=? AND check_id=? ORDER BY id DESC LIMIT 60)""", (server_id,check_id,server_id,check_id))
-            kind = "check:" + check_id
-            if clean["status"] == "down":
-                candidate = db.execute("""SELECT last_seen FROM incident_candidates
-                                          WHERE server_id=? AND kind=?""", (server_id, kind)).fetchone()
-                if candidate is not None and now - candidate["last_seen"] > max(90, 2 * definition["interval_seconds"]):
-                    # A stale worker cannot prove that the target stayed down
-                    # throughout the gap. Require a fresh hold period.
-                    db.execute("DELETE FROM incident_candidates WHERE server_id=? AND kind=?", (server_id, kind))
-            settings = self._monitoring_settings(db)
-            event = self._set_incident(db, server_id, kind, clean["status"] == "down",
-                                       now, 1.0 if clean["status"] == "down" else 0.0, 1.0,
-                                       settings["trigger_minutes"] * 60,
-                                       subject=definition["name"])
-            events = [event] if event else []
-            tls_kind = "tls:" + check_id
-            days = definition.get("tls_alert_days")
-            if days is not None and clean["tls_expires_at"] is not None:
-                remaining_days = (clean["tls_expires_at"] - now) / 86400
-                active = remaining_days <= days
-                if active:
-                    candidate = db.execute("""SELECT last_seen FROM incident_candidates
-                                              WHERE server_id=? AND kind=?""", (server_id, tls_kind)).fetchone()
-                    if candidate is not None and now - candidate["last_seen"] > max(90, 2 * definition["interval_seconds"]):
-                        db.execute("DELETE FROM incident_candidates WHERE server_id=? AND kind=?", (server_id, tls_kind))
-                tls_event = self._set_incident(db, server_id, tls_kind, active, now,
-                                               remaining_days, float(days), settings["trigger_minutes"] * 60,
-                                               subject=definition["name"])
-                if tls_event is not None:
-                    events.append(tls_event)
-            else:
-                # A failed handshake cannot prove renewal or continued expiry.
-                # Preserve a firing incident, but reset an unconfirmed hold.
-                db.execute("DELETE FROM incident_candidates WHERE server_id=? AND kind=?", (server_id, tls_kind))
+            events = evaluate_check_incidents(self, db, server_id, check_id, definition, clean, now=now)
             self._maintenance_notifications(db, events, now)
             return {"accepted": True}
