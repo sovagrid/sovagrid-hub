@@ -26,6 +26,10 @@ helpers accept the caller's `db` connection so a domain transition stays inside
 the original transaction. Domain modules never import the assembled `Store`,
 which keeps the dependency direction explicit and avoids import cycles.
 
+`../checks.py` owns network-check configuration, lease, and history transactions.
+`../check_protocol.py` validates check inputs and builds the Agent lease response
+used for both size limits and issuance.
+
 Existing imports of `Store`, validators, constants and persistence exceptions from
 `sovagrid_hub.store` remain available through explicit re-exports. When patching a
 dependency in a test, patch the domain that now owns the operation; for example,
