@@ -16,7 +16,8 @@ do not construct independent stores or open independent nested transactions.
 | `check_incidents.py` | Reachability and TLS alert rules; uses the check result transaction and returns ordered incident transitions. |
 | `incidents.py` | Incident state, notification eligibility, maintenance-aware outbox leases and retries. |
 | `maintenance.py` | Server maintenance windows; quiets/releases notifications through the incident helpers. |
-| `jobs.py` | Command queue, exact broker-status evidence, leases and transient journal output; uses server authorization and Agent maintenance checks. |
+| `jobs.py` | Command queue, leases and transient journal output; uses server authorization and Agent maintenance checks. |
+| `control_evidence.py` | Reads exact broker-status evidence for service, Docker and Amnezia control using the job operation's SQLite connection. |
 | `telegram.py` | Bot bindings, pairing, token metadata and update cursors; uses account checks and the existing Telegram notice outbox. |
 | `audit.py` | Bounded audit records for administrative operations; uses account/server authorization. |
 | `constants.py`, `errors.py` | Shared bounds and stable exception types without store imports. |

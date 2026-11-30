@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Jigokuraku01
-"""Authorized command queues, broker evidence and transient job output."""
+"""Authorized command queues and transient job output."""
 
 from __future__ import annotations
 
@@ -11,9 +11,8 @@ import secrets
 import time
 import uuid
 
-from ..amnezia_actions import control_status, is_amnezia_command, status_command
+from ..amnezia_actions import is_amnezia_command
 from ..container_actions import (
-    control_status as container_control_status,
     is_container_action_command,
     parse_command as parse_container_action_command,
     protected_inventory as protected_container_inventory,
@@ -24,13 +23,9 @@ from ..container_log_actions import (
     safe_output as safe_container_log_output,
 )
 from ..process_actions import validate_snapshot as validate_process_snapshot
-from ..service_actions import (
-    build_service_command,
-    control_status as service_control_status,
-    is_service_command,
-    status_command as service_status_command,
-)
+from ..service_actions import is_service_command
 from ..vpn_actions import is_vpn_command
+from . import control_evidence
 from .commands import _control_kind_matches, _job_list_output, validate_command
 from .constants import (
     JOURNAL_MIN_INTERVAL_SECONDS,
@@ -38,7 +33,6 @@ from .constants import (
     JOURNAL_OUTPUT_TTL_SECONDS,
 )
 from .errors import (
-    AmneziaControlUnavailable,
     ContainerControlUnavailable,
     IdempotencyConflict,
     JournalRateLimited,
@@ -47,7 +41,7 @@ from .errors import (
 
 
 class JobStore:
-    """Authorized command queues, broker evidence and transient job output.
+    """Authorized command queues and transient job output.
 
     Composed by Store; uses its connection and authorization helpers.
     Methods keep their write transactions local to the owning operation.
@@ -83,45 +77,23 @@ class JobStore:
     def latest_amnezia_control_job(self, server_id: str, target: str = "awg2",
                                    *, session_token=None) -> dict | None:
         """Return the latest exact status probe, never a generic command result."""
-        command_hash = hashlib.sha256(status_command(target).encode()).hexdigest()
+        command_hash = control_evidence.amnezia_status_hash(target)
         with self.connection() as db:
             self._require_server_session(db, session_token, server_id, "viewer")
-            row = db.execute("""SELECT state, exit_code, output, completed_at FROM jobs
-                                WHERE server_id=? AND source='web' AND command_sha256=?
-                                ORDER BY jobs.rowid DESC LIMIT 1""",
-                             (server_id, command_hash)).fetchone()
-        return dict(row) if row else None
+            return control_evidence.latest_amnezia_status(db, server_id, command_hash)
 
     def latest_service_control_job(self, server_id: str, unit: str,
                                    *, session_token=None) -> dict | None:
         """Return a status only if no later or uncertain mutation can stale it."""
         with self.connection() as db:
             self._require_server_session(db, session_token, server_id, "viewer")
-            return self._ready_service_status(db, server_id, unit, int(time.time()))
+            return control_evidence.ready_service_status(db, server_id, unit, int(time.time()))
 
     def latest_container_control_job(self, server_id: str, ident: str,
                                      *, session_token=None) -> dict | None:
         with self.connection() as db:
             self._require_server_session(db, session_token, server_id, "viewer")
-            return self._ready_container_status(db, server_id, ident, int(time.time()))
-
-    @staticmethod
-    def _ready_container_status(db, server_id: str, ident: str, now: int) -> dict | None:
-        status = db.execute("""SELECT j.rowid AS job_rowid,j.state,j.exit_code,j.output,j.completed_at
-                FROM jobs j JOIN container_control_jobs c ON c.job_id=j.id
-                WHERE j.server_id=? AND j.source='web' AND j.control_kind='container'
-                  AND c.engine='docker' AND c.action='status' AND c.container_id=?
-                ORDER BY j.rowid DESC LIMIT 1""", (server_id, ident)).fetchone()
-        if status is None or container_control_status(dict(status), now, ident)["source_status"] != "ok":
-            return None
-        stale = db.execute("""SELECT 1 FROM jobs j
-                JOIN container_control_jobs c ON c.job_id=j.id
-                WHERE j.server_id=? AND j.source='web' AND j.control_kind='container'
-                  AND c.engine='docker' AND c.container_id=? AND c.action<>'status'
-                  AND (j.rowid>=? OR j.state IN ('queued','delivered')
-                       OR j.completed_at IS NULL OR j.completed_at>=?) LIMIT 1""",
-                (server_id, ident, status["job_rowid"], status["completed_at"])).fetchone()
-        return None if stale else dict(status)
+            return control_evidence.ready_container_status(db, server_id, ident, int(time.time()))
 
     def _fresh_container_inventory(self, db, server_id: str, ident: str, now: int) -> dict:
         server = db.execute("SELECT last_seen FROM servers WHERE id=?", (server_id,)).fetchone()
@@ -148,27 +120,6 @@ class JobStore:
         if protected_container_inventory(item["name"], item["image"]):
             raise PermissionError("Protected container cannot be controlled")
         return item
-
-    @staticmethod
-    def _ready_service_status(db, server_id: str, unit: str, now: int) -> dict | None:
-        """A new status must finish after every earlier mutation of this unit."""
-        status_hash = hashlib.sha256(service_status_command(unit).encode()).hexdigest()
-        status = db.execute("""SELECT jobs.rowid AS job_rowid,state,exit_code,output,completed_at
-                               FROM jobs WHERE server_id=? AND source='web' AND command_sha256=?
-                               ORDER BY jobs.rowid DESC LIMIT 1""",
-                            (server_id, status_hash)).fetchone()
-        if status is None or service_control_status(dict(status), now, unit)["source_status"] != "ok":
-            return None
-        mutation_hashes = tuple(hashlib.sha256(build_service_command(
-            {"action": action, "unit": unit}).encode()).hexdigest()
-            for action in ("start", "stop", "restart"))
-        stale = db.execute("""SELECT 1 FROM jobs WHERE server_id=? AND source='web'
-                              AND command_sha256 IN (?,?,?)
-                              AND (jobs.rowid>=? OR state IN ('queued','delivered')
-                                   OR completed_at IS NULL OR completed_at>=?) LIMIT 1""",
-                           (server_id, *mutation_hashes, status["job_rowid"],
-                            status["completed_at"])).fetchone()
-        return None if stale else dict(status)
 
     def request_command(self, server_id: str, actor_user_id: int, chat_id: int, command: str,
                         now: int | None = None) -> str:
@@ -286,7 +237,7 @@ class JobStore:
                 raise PermissionError("Remote commands are disabled for this server")
             if container_action is not None:
                 self._fresh_container_inventory(db, server_id, container_action[2], now)
-                if container_action[0] != "status" and self._ready_container_status(
+                if container_action[0] != "status" and control_evidence.ready_container_status(
                         db, server_id, container_action[2], now) is None:
                     raise ContainerControlUnavailable("Container control is unavailable; check status first")
             if container_target is not None:
@@ -316,18 +267,9 @@ class JobStore:
                 if recent is not None:
                     raise JournalRateLimited("Подождите 20 секунд перед следующим запросом диагностических данных")
             if require_amnezia_ready:
-                status_hash = hashlib.sha256(status_command(require_amnezia_ready).encode()).hexdigest()
-                status_row = db.execute("""SELECT state, exit_code, output, completed_at FROM jobs
-                                          WHERE server_id=? AND source='web' AND command_sha256=?
-                                          ORDER BY jobs.rowid DESC LIMIT 1""",
-                                        (server_id, status_hash)).fetchone()
-                control = control_status(dict(status_row) if status_row else None, now,
-                                         require_amnezia_ready)
-                if (control["source_status"] != "ok" or not control["enrolled"] or
-                        control["recovery_required"]):
-                    raise AmneziaControlUnavailable("Amnezia control is unavailable or requires recovery")
+                control_evidence.require_amnezia_ready(db, server_id, require_amnezia_ready, now)
             if require_service_ready:
-                if self._ready_service_status(db, server_id, require_service_ready, now) is None:
+                if control_evidence.ready_service_status(db, server_id, require_service_ready, now) is None:
                     raise ServiceControlUnavailable("Service control is unavailable; check status first")
             job_id = str(uuid.uuid4())
             db.execute("""INSERT INTO jobs
