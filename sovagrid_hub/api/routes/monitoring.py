@@ -27,7 +27,8 @@ class MonitoringRoutes:
             self._error(404, "Server not found")
             return True
         try:
-            params = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+            params = (parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+                      if url.query else {})
             period = params.get("period", ["1h"])[0]
             if params.keys() - {"period"} or period not in PERIODS:
                 raise ValueError
