@@ -11,6 +11,7 @@ import ssl
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
@@ -111,7 +112,7 @@ class DetailedMonitoringTests(unittest.TestCase):
 
         status, body = self.request(self.first, token=self.viewer)
         self.assertEqual(status, 200)
-        self.assertEqual(set(body), {"server_id", "period", "start", "end", "step_seconds", "series"})
+        self.assertEqual(set(body), {"server_id", "period", "start", "end", "earliest_end", "step_seconds", "series"})
         self.assertEqual(body["server_id"], self.first)
         self.assertEqual(body["period"], "1h")
         self.assertEqual(body["end"] - body["start"], 3600)
@@ -134,6 +135,51 @@ class DetailedMonitoringTests(unittest.TestCase):
             self.assertEqual(body["step_seconds"], step)
             self.assertEqual(body["series"]["cpu_percent"][0][1], 50)
 
+    @patch("sovagrid_hub.api.routes.monitoring.time", return_value=1_800_000_123)
+    def test_historical_window_uses_requested_end_and_preserves_server_scope(self, clock):
+        now = clock.return_value
+        cutoff = now - 30 * 86400
+        requested_end = now - 86400
+        query = f"?period=6h&end={requested_end}"
+        self.assertEqual(self.request(self.second, query, token=self.viewer)[0], 403)
+        self.assertEqual(self.upstream.requests, [])
+
+        status, body = self.request(self.first, query, token=self.viewer)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["server_id"], self.first)
+        self.assertEqual(body["period"], "6h")
+        self.assertEqual(body["end"], 1_799_913_720)
+        self.assertEqual(body["start"], 1_799_892_120)
+        self.assertEqual(body["step_seconds"], 60)
+        self.assertEqual(body["earliest_end"], cutoff)
+        _, options, _ = self.upstream.requests[-1]
+        self.assertEqual(options["start"], [str(body["start"])])
+        self.assertEqual(options["end"], [str(body["end"])])
+        self.assertEqual(options["step"], ["60"])
+
+        for requested_end in (cutoff, now):
+            with self.subTest(requested_end=requested_end):
+                status, body = self.request(self.first, f"?end={requested_end}", token=self.viewer)
+                self.assertEqual(status, 200)
+                self.assertEqual(body["period"], "1h")
+                self.assertEqual(body["end"], requested_end - 3)
+                self.assertEqual(body["earliest_end"], cutoff)
+
+        status, latest = self.request(self.first, token=self.viewer)
+        self.assertEqual(status, 200)
+        self.assertEqual(latest, body)
+
+    @patch("sovagrid_hub.api.routes.monitoring.time", return_value=1_800_000_123)
+    def test_rejects_invalid_historical_end_without_fetching(self, clock):
+        now = clock.return_value
+        for query in ("?end", "?end=", "?end=-1", "?end=%EF%BC%91", f"?end=%2B{now}",
+                      f"?end=%20{now}", f"?end={now}.0", "?end=99999999999999999",
+                      f"?end={now + 1}", f"?end={now - 30 * 86400 - 1}",
+                      f"?end={now}&end={now}", f"?start=42&end={now}"):
+            with self.subTest(query=query):
+                self.assertEqual(self.request(self.first, query, token=self.viewer)[0], 400)
+        self.assertEqual(self.upstream.requests, [])
+
     def test_invalid_period_missing_source_and_unknown_server_do_not_fetch(self):
         for query in ("?period=", "?period=5m", "?period=1h&period=1h", "?start=42", "?period"):
             self.assertEqual(self.request(self.first, query, token=self.owner)[0], 400)
@@ -153,7 +199,8 @@ class DetailedMonitoringTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["series"], {name: [] for name in METRIC_NAMES.values()})
 
-    def test_rechecks_server_grant_after_response_arrives(self):
+    @patch("sovagrid_hub.api.routes.monitoring.time", return_value=1_800_000_123)
+    def test_rechecks_server_grant_after_response_arrives(self, clock):
         entered = threading.Event()
         resume = threading.Event()
 
@@ -164,7 +211,7 @@ class DetailedMonitoringTests(unittest.TestCase):
 
         self.upstream.rewrite = wait_for_acl_change
         with ThreadPoolExecutor(1) as worker:
-            pending = worker.submit(self.request, self.first, token=self.viewer)
+            pending = worker.submit(self.request, self.first, f"?end={clock.return_value - 3600}", token=self.viewer)
             try:
                 self.assertTrue(entered.wait(timeout=2))
                 self.policy(grants=[], revision=1)

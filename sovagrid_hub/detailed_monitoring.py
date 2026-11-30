@@ -41,8 +41,12 @@ class MetricWindow:
 
     @classmethod
     def ending_now(cls, period: str, now: int | None = None) -> MetricWindow:
+        return cls.ending_at(period, int(time.time() if now is None else now))
+
+    @classmethod
+    def ending_at(cls, period: str, end: int) -> MetricWindow:
         duration, step = PERIODS[period]
-        end = int(time.time() if now is None else now) // step * step
+        end = end // step * step
         return cls(period, end - duration, end, step)
 
 

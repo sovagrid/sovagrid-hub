@@ -5,11 +5,15 @@
 from __future__ import annotations
 
 import re
+from time import time
 from urllib.parse import parse_qs, urlsplit
 from ...store import InodeSettingsConflict, MonitoringSettingsConflict, PressureSettingsConflict
 from ...container_alerts import ContainerAlertConflict, ContainerAlertInventoryUnavailable
 from ...detailed_monitoring import DetailedMonitoringError, MetricWindow, PERIODS, valid_server_id
 from ...filesystem_alerts import FilesystemAlertConflict, FilesystemAlertInventoryUnavailable
+
+
+MAX_HISTORY_AGE_SECONDS = 30 * 86400
 
 
 class MonitoringRoutes:
@@ -27,19 +31,32 @@ class MonitoringRoutes:
             self._error(404, "Server not found")
             return True
         try:
-            params = (parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+            params = (parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
                       if url.query else {})
             period = params.get("period", ["1h"])[0]
-            if params.keys() - {"period"} or period not in PERIODS:
+            if (params.keys() - {"period", "end"} or period not in PERIODS
+                    or any(len(values) != 1 for values in params.values())):
                 raise ValueError
         except ValueError:
             self._error(400, "Expected a single supported period")
             return True
+
+        now = int(time())
+        earliest_end = max(0, now - MAX_HISTORY_AGE_SECONDS)
+        requested_end = params.get("end", [None])[0]
+        if requested_end is not None and not re.fullmatch(r"[0-9]{1,16}", requested_end):
+            self._error(400, "Expected end as Unix seconds")
+            return True
+        end = int(requested_end) if requested_end is not None else now
+        if not earliest_end <= end <= now:
+            self._error(400, "Expected end within the last 30 days")
+            return True
+
         source = self.app.detailed_monitoring
         if source is None:
             self._error(503, "Detailed monitoring is not configured")
             return True
-        window = MetricWindow.ending_now(period)
+        window = MetricWindow.ending_at(period, end)
         try:
             series = source.read(server_id, window)
         except DetailedMonitoringError as exc:
@@ -52,7 +69,8 @@ class MonitoringRoutes:
             self._error(404, "Server not found")
             return True
         self._send(200, {"server_id": server_id, "period": window.period, "start": window.start,
-                         "end": window.end, "step_seconds": window.step_seconds, "series": series})
+                         "end": window.end, "earliest_end": earliest_end,
+                         "step_seconds": window.step_seconds, "series": series})
         return True
 
     def _get_monitoring_settings(self, url) -> bool:
