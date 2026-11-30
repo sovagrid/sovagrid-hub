@@ -1189,13 +1189,15 @@ class BackupApiTests(unittest.TestCase):
                 class Stream:
                     size = 7
                     sha256 = hashlib.sha256(b"payload").hexdigest()
-                    closed = False
+
+                    def __init__(self):
+                        self.closed = threading.Event()
 
                     def __enter__(self):
                         return self
 
                     def __exit__(self, *_args):
-                        self.closed = True
+                        self.closed.set()
 
                 stream = Stream()
 
@@ -1215,7 +1217,7 @@ class BackupApiTests(unittest.TestCase):
                         self.base + download, headers={"Cookie": cookie}))
                 self.assertEqual(error.exception.code, 401)
                 error.exception.close()
-                self.assertTrue(stream.closed)
+                self.assertTrue(stream.closed.wait(3), "Backup stream was not closed after HTTP 401")
                 self.assertFalse(self.store.unrestricted_admin(token))
                 self.host_backup.open_portable_stream.side_effect = None
 
