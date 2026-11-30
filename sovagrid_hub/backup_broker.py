@@ -359,6 +359,16 @@ def _stream_fingerprint(info: os.stat_result) -> tuple[int, int, int, int, int]:
             info.st_ctime_ns)
 
 
+def _read_stream_metadata(fd: int, size: int) -> bytes:
+    raw = bytearray()
+    while len(raw) < size:
+        block = os.pread(fd, size - len(raw), len(raw))
+        if not block:
+            raise BackupError("HOST_UNAVAILABLE")
+        raw.extend(block)
+    return bytes(raw)
+
+
 def _stream_send(connection: socket.socket, payload: dict) -> None:
     """Stream one independently verified portable artifact with bounded memory."""
     sent_header = False
@@ -371,10 +381,10 @@ def _stream_send(connection: socket.socket, payload: dict) -> None:
                            "receipt": 8192}
         pinned_path = None
         pinned_archive_id = None
+        metadata_before = None
         if part in metadata_limits:
-            # Pin the metadata descriptor before the fixed source verifier
-            # opens its own copy. A post-verification stat then proves the
-            # exact file we stream is the one still at the verified path.
+            # Pin the file and its contents before verification. Consecutive
+            # writes can share the same filesystem timestamps.
             initial_archive = status.get("archive")
             if (not isinstance(initial_archive, dict) or
                     not isinstance(initial_archive.get("id"), str) or
@@ -391,6 +401,7 @@ def _stream_send(connection: socket.socket, payload: dict) -> None:
             fd, before = _stream_open(pinned_path, parent=parent, size=None)
             if before.st_size > metadata_limits[part]:
                 raise BackupError("HOST_UNAVAILABLE")
+            metadata_before = _read_stream_metadata(fd, before.st_size)
         checked = _host_verify_portable(status, request_id,
                                         cancel_connection=connection)
         archive_id = checked["archive"]["id"]
@@ -429,15 +440,12 @@ def _stream_send(connection: socket.socket, payload: dict) -> None:
               _stream_fingerprint(path.lstat()) != _stream_fingerprint(before) or
               _stream_fingerprint(os.fstat(fd)) != _stream_fingerprint(before)):
             raise BackupError("HOST_UNAVAILABLE")
-        if part in metadata_limits:
-            raw = bytearray()
-            while len(raw) < before.st_size:
-                block = os.read(fd, before.st_size - len(raw))
-                if not block:
-                    raise BackupError("HOST_UNAVAILABLE")
-                raw.extend(block)
+        if metadata_before is not None:
+            if (_read_stream_metadata(fd, before.st_size) != metadata_before or
+                    _stream_fingerprint(os.fstat(fd)) != _stream_fingerprint(before)):
+                raise BackupError("HOST_UNAVAILABLE")
             try:
-                parsed = json.loads(raw, object_pairs_hook=_unique)
+                parsed = json.loads(metadata_before, object_pairs_hook=_unique)
             except (UnicodeError, ValueError) as exc:
                 raise BackupError("HOST_UNAVAILABLE") from exc
             host_fields = {"protocol", "id", "created_at", "layout", "bytes",
@@ -468,34 +476,38 @@ def _stream_send(connection: socket.socket, payload: dict) -> None:
                         "container_ids", "exported_configs", "rootfs_sha256")) or
                     parsed["sha256"] != receipt.get("images_sha256")):
                 raise BackupError("HOST_UNAVAILABLE")
-            expected = hashlib.sha256(raw).hexdigest()
-            os.lseek(fd, 0, os.SEEK_SET)
-        # The verifier checks the whole pair; bind the descriptor we will
-        # actually send to its receipt digest before emitting HTTP headers.
-        preflight = hashlib.sha256()
-        counted = 0
-        deadline = time.monotonic() + 1_200
-        while counted < before.st_size:
+            expected = hashlib.sha256(metadata_before).hexdigest()
             if select.select([connection], [], [], 0)[0]:
                 raise BackupError("HOST_UNAVAILABLE")
-            if time.monotonic() > deadline:
+        else:
+            # Bind the archive descriptor to the receipt digest before sending headers.
+            preflight = hashlib.sha256()
+            counted = 0
+            deadline = time.monotonic() + 1_200
+            while counted < before.st_size:
+                if select.select([connection], [], [], 0)[0]:
+                    raise BackupError("HOST_UNAVAILABLE")
+                if time.monotonic() > deadline:
+                    raise BackupError("HOST_UNAVAILABLE")
+                block = os.read(fd, min(131072, before.st_size - counted))
+                if not block:
+                    raise BackupError("HOST_UNAVAILABLE")
+                preflight.update(block)
+                counted += len(block)
+            current = os.fstat(fd)
+            if (preflight.hexdigest() != expected or
+                    _stream_fingerprint(before) != _stream_fingerprint(current)):
                 raise BackupError("HOST_UNAVAILABLE")
-            block = os.read(fd, min(131072, before.st_size - counted))
-            if not block:
-                raise BackupError("HOST_UNAVAILABLE")
-            preflight.update(block)
-            counted += len(block)
-        current = os.fstat(fd)
-        if (preflight.hexdigest() != expected or
-                _stream_fingerprint(before) != _stream_fingerprint(current)):
-            raise BackupError("HOST_UNAVAILABLE")
-        os.lseek(fd, 0, os.SEEK_SET)
+            os.lseek(fd, 0, os.SEEK_SET)
         header = {"ok": True, "protocol": HOST_DOWNLOAD_PROTOCOL,
                   "request_id": request_id, "part": part,
                   "bytes": before.st_size, "sha256": expected}
         connection.settimeout(30)
         connection.sendall(_response(header))
         sent_header = True
+        if metadata_before is not None:
+            connection.sendall(metadata_before)
+            return
         digest = hashlib.sha256()
         count = 0
         while count < before.st_size:

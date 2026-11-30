@@ -478,35 +478,44 @@ class BackupBrokerTests(unittest.TestCase):
         checked = {"ok": True, "request_id": HOST_REQUEST_ID,
                    "archive": HOST_ARCHIVE, "images_bytes": 2048,
                    "receipt": HOST_RECEIPT}
+        root = Path(self.temp.name)
+        paths = {"host_manifest": root / (HOST_ARCHIVE_ID + ".manifest.json"),
+                 "images_manifest": root / HOST_ARCHIVE_ID / "manifest.json",
+                 "receipt": root / HOST_ARCHIVE_ID / "receipt.json"}
         for part, manifest in (("host_manifest", host_manifest),
-                               ("images_manifest", images_manifest)):
+                               ("images_manifest", images_manifest),
+                               ("receipt", HOST_RECEIPT)):
             for mode in ("valid", "corrupt", "changed_during_verify"):
                 with self.subTest(part=part, mode=mode):
                     selected = dict(manifest)
                     if mode == "corrupt":
                         selected["source_manifest_sha256"] = "0" * 64
-                    data = json.dumps(selected, separators=(",", ":")).encode()
-                    root = Path(self.temp.name)
-                    path = (root / (HOST_ARCHIVE_ID + ".manifest.json")
-                            if part == "host_manifest" else
-                            root / HOST_ARCHIVE_ID / "manifest.json")
+                    data = json.dumps(selected, separators=(",", ":")).encode() + b"\n"
+                    path = paths[part]
                     path.parent.mkdir(exist_ok=True)
                     path.write_bytes(data)
                     caller, server = socket.socketpair()
                     try:
+                        caller.settimeout(3)
                         def opened(*_args, **_kwargs):
                             fd = os.open(path, os.O_RDONLY)
                             return fd, os.fstat(fd)
                         def verified(*_args, **_kwargs):
                             if mode == "changed_during_verify":
-                                path.write_bytes(data.replace(b'"files":5', b'"files":6'))
+                                # Preserve length and parsed JSON to exercise byte verification.
+                                path.write_bytes(data[:-1] + b" ")
                             return checked
+                        def fingerprint(info):
+                            # Model two writes with indistinguishable timestamps.
+                            return info.st_dev, info.st_ino, info.st_size, 0, 0
                         with mock.patch("sovagrid_hub.backup_broker._host_command",
                                         return_value=HOST_PORTABLE), \
                              mock.patch("sovagrid_hub.backup_broker._host_verify_portable",
                                         side_effect=verified), \
                              mock.patch("sovagrid_hub.backup_broker._stream_open",
                                         side_effect=opened), \
+                             mock.patch("sovagrid_hub.backup_broker._stream_fingerprint",
+                                        side_effect=fingerprint), \
                              mock.patch("sovagrid_hub.backup_broker.HOST_ARCHIVES", root), \
                              mock.patch("sovagrid_hub.backup_broker.HOST_IMAGES", root):
                             worker = threading.Thread(target=_stream_send,
