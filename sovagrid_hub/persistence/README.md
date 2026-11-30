@@ -11,7 +11,8 @@ do not construct independent stores or open independent nested transactions.
 | `commands.py` | Command protocol validation and the jobs-table migration used by the core. |
 | `settings.py` | Monitoring thresholds and container/filesystem alert rules; retires incidents through the incident mixin. |
 | `servers.py` | Server registration, Agent credentials, command opt-in and inventory projections; uses the existing account/ACL helpers. |
-| `telemetry.py` | Metric ingestion and history; evaluates settings and incidents within the ingest transaction and updates shared transient snapshots. |
+| `telemetry.py` | Metric ingestion and history; owns the ingest transaction and updates transient snapshots after commit. |
+| `metric_incidents.py` | Metric-driven alert rules; uses the ingest connection and existing incident transitions. |
 | `incidents.py` | Incident state, notification eligibility, maintenance-aware outbox leases and retries. |
 | `maintenance.py` | Server maintenance windows; quiets/releases notifications through the incident helpers. |
 | `jobs.py` | Command queue, exact broker-status evidence, leases and transient journal output; uses server authorization and Agent maintenance checks. |

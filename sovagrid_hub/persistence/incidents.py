@@ -18,6 +18,10 @@ class IncidentStore:
     Methods keep their write transactions local to the owning operation.
     """
 
+    @staticmethod
+    def _clear_incident_candidate(db, server_id: str, kind: str) -> None:
+        db.execute("DELETE FROM incident_candidates WHERE server_id=? AND kind=?", (server_id, kind))
+
     def _set_incident(self, db, server_id: str, kind: str, active: bool, now: int,
                       value: float | None = None, threshold: float | None = None,
                       trigger_seconds: int = 0, first_seen: int | None = None,
@@ -45,7 +49,7 @@ class IncidentStore:
                                   WHERE server_id=? AND kind=?""", (now, value, server_id, kind))
                 if now - opened_at < trigger_seconds:
                     return None
-            db.execute("DELETE FROM incident_candidates WHERE server_id=? AND kind=?", (server_id, kind))
+            self._clear_incident_candidate(db, server_id, kind)
             incident_id = str(uuid.uuid4())
             db.execute("""INSERT INTO incidents
                           (id, server_id, kind, state, opened_at, updated_at, current_value, threshold, subject)
@@ -59,7 +63,7 @@ class IncidentStore:
                           subject=COALESCE(?,subject) WHERE id=?""",
                        (now, value, threshold, subject, old["id"]))
         if not active:
-            db.execute("DELETE FROM incident_candidates WHERE server_id=? AND kind=?", (server_id, kind))
+            self._clear_incident_candidate(db, server_id, kind)
         if not active and old is not None:
             db.execute("""UPDATE incidents SET state='resolved', updated_at=?, resolved_at=?,
                           subject=COALESCE(?,subject) WHERE id=?""", (now, now, subject, old["id"]))
@@ -69,8 +73,12 @@ class IncidentStore:
         return None
 
     def _retire_root_inode_alert(self, db, server_id: str, now: int) -> None:
-        """A disabled rule closes history without claiming the filesystem recovered."""
-        event = self._set_incident(db, server_id, ROOT_INODE_ALERT_KIND, False, now)
+        self._retire_incident(db, server_id, ROOT_INODE_ALERT_KIND, now)
+
+    def _retire_incident(self, db, server_id: str, kind: str, now: int,
+                         *, subject: str | None = None) -> None:
+        """Close an old rule and discard its undelivered alerts."""
+        event = self._set_incident(db, server_id, kind, False, now, subject=subject)
         if event is None:
             return
         db.execute("DELETE FROM maintenance_deferred WHERE incident_id=?", (event["id"],))

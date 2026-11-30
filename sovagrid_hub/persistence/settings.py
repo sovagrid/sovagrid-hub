@@ -151,16 +151,6 @@ class MonitoringSettingsStore:
             self._require_server_session(db, session_token, server_id, "viewer")
             return self._container_alert_public(db, server_id, now)
 
-    def _retire_container_alert(self, db, server_id: str, name: str, now: int) -> None:
-        event = self._set_incident(db, server_id, container_alert_kind(name), False, now,
-                                   subject=name)
-        if event is None:
-            return
-        db.execute("DELETE FROM maintenance_deferred WHERE incident_id=?", (event["id"],))
-        db.execute("""UPDATE incident_outbox SET dropped_at=?, lease_until=NULL
-                      WHERE incident_id=? AND delivered_at IS NULL AND dropped_at IS NULL""",
-                   (now, event["id"]))
-
     def save_container_alert_settings(self, server_id: str, payload: object, *,
                                       session_token: str | None = None,
                                       now: int | None = None) -> dict:
@@ -186,12 +176,11 @@ class MonitoringSettingsStore:
                              if name not in new_rules or old != new_rules[name] or
                              hold != current["hold_seconds"]}
             for name in changed_names:
-                self._retire_container_alert(db, server_id, name, now)
+                self._retire_incident(db, server_id, container_alert_kind(name), now, subject=name)
             if changed:
                 # A policy edit cannot reuse an old breach's hold interval.
                 for name in set(old_rules) | set(new_rules):
-                    db.execute("DELETE FROM incident_candidates WHERE server_id=? AND kind=?",
-                               (server_id, container_alert_kind(name)))
+                    self._clear_incident_candidate(db, server_id, container_alert_kind(name))
             db.execute("""INSERT INTO container_alert_settings
                          (server_id,rules_json,hold_seconds,revision,last_observed_at)
                          VALUES (?,?,?,?,?) ON CONFLICT(server_id) DO UPDATE SET
@@ -249,17 +238,6 @@ class MonitoringSettingsStore:
                 raise KeyError("Server not found")
             return self._filesystem_alert_public(db, server_id, now)
 
-    def _retire_filesystem_alert(self, db, server_id: str, path: str,
-                                 metric: str, now: int) -> None:
-        event = self._set_incident(db, server_id, filesystem_alert_kind(path, metric), False,
-                                   now, subject=path)
-        if event is None:
-            return
-        db.execute("DELETE FROM maintenance_deferred WHERE incident_id=?", (event["id"],))
-        db.execute("""UPDATE incident_outbox SET dropped_at=?, lease_until=NULL
-                      WHERE incident_id=? AND delivered_at IS NULL AND dropped_at IS NULL""",
-                   (now, event["id"]))
-
     def save_filesystem_alert_settings(self, server_id: str, payload: object, *,
                                        session_token: str | None = None,
                                        now: int | None = None) -> dict:
@@ -287,11 +265,10 @@ class MonitoringSettingsStore:
                             if selected not in new_rules or old != new_rules[selected] or
                             hold != current["hold_seconds"]}
             for path, metric in changed_keys:
-                self._retire_filesystem_alert(db, server_id, path, metric, now)
+                self._retire_incident(db, server_id, filesystem_alert_kind(path, metric), now, subject=path)
             if changed:
                 for path, metric in set(old_rules) | set(new_rules):
-                    db.execute("DELETE FROM incident_candidates WHERE server_id=? AND kind=?",
-                               (server_id, filesystem_alert_kind(path, metric)))
+                    self._clear_incident_candidate(db, server_id, filesystem_alert_kind(path, metric))
             db.execute("""INSERT INTO filesystem_alert_settings
                          (server_id,rules_json,hold_seconds,revision,last_observed_at)
                          VALUES (?,?,?,?,?) ON CONFLICT(server_id) DO UPDATE SET
