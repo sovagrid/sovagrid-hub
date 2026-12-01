@@ -18,6 +18,8 @@ import time
 import uuid
 from typing import Callable, Mapping, TypeGuard, TypedDict, cast
 
+from .runtime_admission import RuntimeAdmission, RuntimeLease
+
 
 class FileRequestFields(TypedDict):
     action: str
@@ -65,6 +67,7 @@ class FileOperation(TypedDict):
     state: str
     result: FileResult | None
     created: float
+    lease: RuntimeLease
 
 
 class FileSummary(TypedDict):
@@ -264,7 +267,8 @@ def validate_result(action: str, value: object) -> FileResult:
 
 
 class FileRegistry:
-    def __init__(self) -> None:
+    def __init__(self, admission: RuntimeAdmission | None = None) -> None:
+        self._admission = admission if admission is not None else RuntimeAdmission()
         self._condition = threading.Condition()
         self._operations: dict[str, FileOperation] = {}
         self._next_waiting: set[str] = set()
@@ -273,7 +277,15 @@ class FileRegistry:
         now = time.monotonic()
         for operation_id, item in list(self._operations.items()):
             if now - item["created"] > TTL_SECONDS:
-                del self._operations[operation_id]
+                self._remove(operation_id)
+
+    def sweep(self) -> None:
+        with self._condition:
+            self._purge()
+
+    def _remove(self, operation_id: str) -> None:
+        item = self._operations.pop(operation_id)
+        item["lease"].close()
 
     @staticmethod
     def _forget_write_content(item: FileOperation) -> None:
@@ -291,19 +303,23 @@ class FileRegistry:
             raise FileRelayError(400, "Idempotency-Key must be a canonical UUID") from exc
         with self._condition:
             self._purge()
-            for item in self._operations.values():
-                if item["owner"] == owner_hash and item["key"] == idempotency_key:
-                    if item["server_id"] != server_id or item["request_digest"] != digest:
+            for existing in self._operations.values():
+                if existing["owner"] == owner_hash and existing["key"] == idempotency_key:
+                    if existing["server_id"] != server_id or existing["request_digest"] != digest:
                         raise FileRelayError(409, "Idempotency-Key was used for another operation")
-                    return {"id": item["id"], "state": item["state"]}, False
+                    return {"id": existing["id"], "state": existing["state"]}, False
             if len(self._operations) >= MAX_OPERATIONS or sum(
                     item["owner"] == owner_hash for item in self._operations.values()) >= 32:
                 raise FileRelayError(429, "Too many active file operations")
             operation_id = str(uuid.uuid4())
-            item = {"id": operation_id, "server_id": server_id, "owner": owner_hash,
+            item: FileOperation = {"id": operation_id, "server_id": server_id, "owner": owner_hash,
                     "key": idempotency_key, "request": request, "request_digest": digest, "state": "queued",
-                    "result": None, "created": time.monotonic()}
-            self._operations[operation_id] = item
+                    "result": None, "created": time.monotonic(), "lease": self._admission.acquire()}
+            try:
+                self._operations[operation_id] = item
+            except BaseException:
+                item["lease"].close()
+                raise
             self._condition.notify_all()
             return {"id": operation_id, "state": "queued"}, True
 
@@ -322,6 +338,7 @@ class FileRegistry:
                                 item["state"] = "failed"
                                 item["result"] = {"code": "disabled"}
                                 self._forget_write_content(item)
+                                item["lease"].close()
                                 continue
                             item["state"] = "running"
                             return {"id": item["id"], "request": item["request"]}
@@ -355,6 +372,7 @@ class FileRegistry:
             # A queued write may carry sensitive content. Release it as soon
             # as the Agent completes; keep only action/path metadata for audit.
             self._forget_write_content(item)
+            item["lease"].close()
             self._condition.notify_all()
             return {"id": operation_id, "state": item["state"]}
 
@@ -385,12 +403,14 @@ class FileRegistry:
         with self._condition:
             item = self._operations.get(operation_id)
             if item and item["server_id"] == server_id:
-                del self._operations[operation_id]
+                self._remove(operation_id)
                 self._condition.notify_all()
 
     def close_server(self, server_id: str) -> None:
         with self._condition:
-            self._operations = {key: item for key, item in self._operations.items() if item["server_id"] != server_id}
+            for key, item in list(self._operations.items()):
+                if item["server_id"] == server_id:
+                    self._remove(key)
             self._condition.notify_all()
 
     def has_active(self, server_id: str) -> bool:
@@ -403,12 +423,15 @@ class FileRegistry:
 
     def close_owner(self, owner_hash: str) -> None:
         with self._condition:
-            self._operations = {key: item for key, item in self._operations.items() if item["owner"] != owner_hash}
+            for key, item in list(self._operations.items()):
+                if item["owner"] == owner_hash:
+                    self._remove(key)
             self._condition.notify_all()
 
     def close_all(self) -> None:
         with self._condition:
-            self._operations.clear()
+            for key in list(self._operations):
+                self._remove(key)
             self._condition.notify_all()
 
 

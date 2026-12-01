@@ -18,6 +18,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Callable, TypedDict
 
+from .runtime_admission import RuntimeAdmission, RuntimeLease
+
 
 class TerminalSummary(TypedDict):
     id: str
@@ -106,6 +108,7 @@ class TerminalSession:
     output_bytes: int = 0
     last_control_hash: str = ""
     last_output_hash: str = ""
+    lease: RuntimeLease | None = None
 
 
 class TerminalRegistry:
@@ -117,7 +120,8 @@ class TerminalRegistry:
     LIFE_SECONDS = 30 * 60
     RETAIN_SECONDS = 30
 
-    def __init__(self) -> None:
+    def __init__(self, admission: RuntimeAdmission | None = None) -> None:
+        self._admission = admission if admission is not None else RuntimeAdmission()
         self._condition = threading.Condition()
         self._sessions: dict[str, TerminalSession] = {}
         self._keys: dict[tuple[str, str], tuple[str, int, int, str]] = {}
@@ -135,7 +139,14 @@ class TerminalRegistry:
         item.reason = reason
         item.exit_code = exit_code
         item.closed_at = time.monotonic()
+        if item.lease is not None:
+            item.lease.close()
+            item.lease = None
         self._condition.notify_all()
+
+    def sweep(self) -> None:
+        with self._condition:
+            self._sweep()
 
     def _sweep(self) -> None:
         now = time.monotonic()
@@ -184,8 +195,15 @@ class TerminalRegistry:
             now = time.monotonic()
             item = TerminalSession(str(uuid.uuid4()), server_id, owner_hash, key,
                                    cols, rows, int(time.time()), now, now)
-            self._sessions[item.id] = item
-            self._keys[(owner_hash, key)] = (server_id, cols, rows, item.id)
+            item.lease = self._admission.acquire()
+            try:
+                self._sessions[item.id] = item
+                self._keys[(owner_hash, key)] = (server_id, cols, rows, item.id)
+            except BaseException:
+                self._sessions.pop(item.id, None)
+                self._keys.pop((owner_hash, key), None)
+                item.lease.close()
+                raise
             self._condition.notify_all()
             return self._summary(item), True
 

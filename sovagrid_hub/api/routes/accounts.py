@@ -14,7 +14,10 @@ from ..context import HandlerContext
 class AccountRoutes(HandlerContext):
     def _get_public(self, url: SplitResult) -> bool:
         if url.path == "/healthz":
-            self._send(200, {"ok": True})
+            payload: dict[str, object] = {"ok": True}
+            if self.app.runtime_admission.ready():
+                payload["runtime_admission"] = self.app.runtime_admission.CONTRACT
+            self._send(200, payload)
             return True
         if url.path == "/api/v1/panel-location":
             if url.query:

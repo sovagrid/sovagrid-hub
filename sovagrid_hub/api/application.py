@@ -18,6 +18,7 @@ from ..auth_types import FirstFactorResult, ProofResult, RevocationPayload
 from ..store import Store
 from ..terminal import TerminalRegistry
 from ..files import FileRegistry
+from ..runtime_admission import RuntimeAdmission
 from ..backup_client import (
     BackupBrokerClient,
     BackupClientError,
@@ -37,7 +38,8 @@ class HubApp:
                  vpn_status_path: str = "/vpn/status.json", backups: BackupBrokerClient | None = None, host_backups: HostBackupBrokerClient | None = None,
                  public_web: PublicSettingsClient | None = None, local_web: LocalSettingsClient | None = None, release_feed: ReleaseFeedBrokerClient | None = None,
                  external_agent_update: ExternalAgentUpdateBrokerClient | None = None, *, independent_terminal_writes: bool = False,
-                 detailed_monitoring: DetailedMetricsSource | None = None, monitoring_catalog: MonitoringCatalog | None = None) -> None:
+                 detailed_monitoring: DetailedMetricsSource | None = None, monitoring_catalog: MonitoringCatalog | None = None,
+                 runtime_admission: RuntimeAdmission | None = None) -> None:
         self.store = store
         # Deployment must verify update and restore compatibility before enabling writes.
         self.independent_terminal_writes = independent_terminal_writes is True
@@ -51,8 +53,10 @@ class HubApp:
         self.telegram = telegram
         self.trusted_proxies = {"127.0.0.1", "::1"} | (trusted_proxies or set())
         self.vpn_status_path = vpn_status_path
-        self.terminals = TerminalRegistry()
-        self.files = FileRegistry()
+        self.runtime_admission = (RuntimeAdmission.from_environment() if runtime_admission is None
+                                  else runtime_admission)
+        self.terminals = TerminalRegistry(self.runtime_admission)
+        self.files = FileRegistry(self.runtime_admission)
         # Serialize lease and permission changes with in-memory relay creation and disclosure.
         # SQLite separately serializes all command queue operations.
         self.agent_maintenance_lock = threading.Lock()
@@ -83,6 +87,11 @@ class HubApp:
         self.login_attempts: dict[str, tuple[int, float, float]] = {}
         self.ssh_grant_attempts: dict[str, tuple[int, float, float]] = {}
         self.password_attempts: dict[str, tuple[int, float, float]] = {}
+
+    def sweep_relays(self) -> None:
+        """Release expired activity independently of browser/Agent requests."""
+        self.terminals.sweep()
+        self.files.sweep()
 
     def close_disabled_relays(self, server_id: str, *, commands_enabled: bool, terminal_enabled: bool) -> None:
         """Apply a committed permission change while holding agent_maintenance_lock."""

@@ -151,6 +151,27 @@ On a Hub-only host with an Agent still enrolled with another Hub, an unrestricte
 
 Confirmed `POST /api/v1/external-agent-update/apply` takes a client-generated UUID, all four exact SHA-256 values, and `confirmed:true`. The root backup broker writes a durable root-only request, then starts only the fixed `sovagrid-external-agent-apply@<UUID>.service`; it never performs the Agent tree exchange in its own sandbox. Reusing the same UUID with changed hashes returns a conflict, and no response loss triggers an automatic restart. `GET /api/v1/external-agent-update/operations/<UUID>` and the bounded `GET /api/v1/external-agent-update/operations` list allow the panel to recover a result after reconnecting. An accepted or running operation whose unit is inactive/failed becomes `uncertain` and needs administrator review. The UI must not repeat apply automatically. Every mutation requires unrestricted admin and same-origin browser access; apply requests are audited before dispatch. The dedicated Blueprint unit and Agent idle protocol must be installed before apply can start.
 
+## Runtime update admission
+
+Bundled deployments may set `SOVAGRID_RUNTIME_ADMISSION_LOCK` to the host's
+read-only bind mount of `/run/sovagrid-runtime-admission.lock`. The host creates
+one regular inode owned by root:root with mode `0444` and one hard link, and
+preserves it across updates. Hub holds independent shared `flock` leases for
+requests, open terminal sessions and queued/running file operations; the host
+holds an exclusive lease until Hub and the SSH gateway have stopped. Valid
+logins alone do not prevent an update. Empty Agent terminal/file waits and
+health checks do not hold a request lease. The HTTP server regularly expires
+abandoned relays even if neither peer makes another request.
+
+A configured but unavailable or invalid lock fails closed with HTTP `503` and
+`Retry-After: 5`; clients retain their authentication and retry later. Health
+reports `runtime_admission: "flock-v1"` only for a validated configured lock.
+Without the environment setting, standalone installations retain their former
+behavior and health response. The host must verify the image label, live mount
+and health acknowledgement before relying on this protocol; older Hubs still
+need the conservative update guard. Root-only Linux regression tests for this
+contract live in `tests/test_runtime_admission.py`.
+
 ## Code layout
 
 The public entry points remain `sovagrid_hub.http_api` and

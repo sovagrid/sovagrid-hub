@@ -17,6 +17,7 @@ from ..checks import CheckError
 from ..enrollment import EnrollmentError
 from ..mfa import MfaError
 from ..server_acl import AccessConflict
+from ..runtime_admission import RuntimeAdmissionError, RuntimeLease
 from .constants import MAX_BODY, READ_TIMEOUT_SECONDS
 from .context import HandlerContext
 
@@ -178,8 +179,18 @@ class HTTPTransportMixin(HandlerContext):
         return True
 
     def _dispatch(self, name: str) -> None:
+        lease = RuntimeLease()
         try:
+            path = urlsplit(self.path).path
+            passive = name == "get" and (path == "/healthz" or re.fullmatch(
+                r"/api/v1/servers/[^/]+/(terminal|files)/next", path) is not None)
+            # Empty Agent waits must not starve host maintenance. Their real
+            # operations already own a registry lease before becoming visible.
+            if not passive:
+                lease = self.app.runtime_admission.acquire()
             getattr(self, "_" + name)()
+        except RuntimeAdmissionError as exc:
+            self._send(503, {"error": str(exc)}, headers={"Retry-After": "5"})
         except AuthenticationError:
             self._error(401, "Unauthorized")
         except AuthorizationError:
@@ -190,6 +201,8 @@ class HTTPTransportMixin(HandlerContext):
             self._error(409, str(exc))
         except (CheckError, EnrollmentError, MfaError) as exc:
             self._error(exc.status, str(exc))
+        finally:
+            lease.close()
 
     def do_GET(self) -> None:
         self._dispatch("get")

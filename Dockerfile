@@ -1,5 +1,7 @@
 FROM python:3.13-slim
 
+LABEL org.sovagrid.runtime-admission="flock-v1"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
