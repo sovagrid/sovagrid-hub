@@ -32,12 +32,65 @@ STATUS = {
 }
 ENABLED = {**STATUS, "enabled": True, "key_id": "sovagrid-2026-10",
            "timer_enabled": True, "timer_active": True, "state_revision": "d" * 64}
+RECOVERABLE = {**ENABLED, "operation": {"state": "failed", "updated_at": 100,
+    "error": "AUTO_UPDATE_REFUSED", "retry_available": True}}
+ARMED = {**ENABLED, "operation": {"state": "armed", "updated_at": 101,
+    "error": None, "retry_available": False}}
 
 
 class FeedBrokerGrammarTests(unittest.TestCase):
+    def test_optional_health_is_bounded_and_legacy_fallback_is_only_explicit_args(self):
+        legacy = subprocess.CompletedProcess([], 0, (json.dumps(STATUS) + "\n").encode(), b"")
+        unsupported = subprocess.CompletedProcess([], 40, b"SG_RELEASE_FEED_REFUSE:ARGS\n", b"")
+        with mock.patch("sovagrid_hub.backup_broker.subprocess.run", side_effect=[unsupported, legacy]) as run:
+            self.assertEqual(_feed_execute({"action": "feed_status"})["status"], STATUS)
+        self.assertEqual(run.call_args_list[0].args[0][-2:], ["status", "--include-operation"])
+        self.assertEqual(run.call_args_list[1].args[0][-1], "status")
+        for operation in (RECOVERABLE["operation"], ARMED["operation"]):
+            response = subprocess.CompletedProcess([], 0, (json.dumps({**STATUS, "operation": operation}) + "\n").encode(), b"")
+            with mock.patch("sovagrid_hub.backup_broker.subprocess.run", return_value=response):
+                self.assertEqual(_feed_execute({"action": "feed_status"})["status"]["operation"], operation)
+        for operation in ({**RECOVERABLE["operation"], "error": "/secret/path"},
+                          {**RECOVERABLE["operation"], "error": []},
+                          {**RECOVERABLE["operation"], "updated_at": True},
+                          {**RECOVERABLE["operation"], "retry_available": 1},
+                          {**RECOVERABLE["operation"], "state": "unknown"},
+                          {**RECOVERABLE["operation"], "detail": "private output"}):
+            response = subprocess.CompletedProcess([], 0, (json.dumps({**STATUS, "operation": operation}) + "\n").encode(), b"")
+            with self.subTest(operation=operation), mock.patch(
+                    "sovagrid_hub.backup_broker.subprocess.run", return_value=response) as run:
+                with self.assertRaisesRegex(BackupError, "FEED_UNAVAILABLE"):
+                    _feed_execute({"action": "feed_status"})
+                self.assertEqual(run.call_count, 1)
+        for raw in (b"SG_RELEASE_FEED_REFUSE:UNSAFE_FILE\n", b"SG_RELEASE_FEED_REFUSE:INVALID_OPERATION\n"):
+            with mock.patch("sovagrid_hub.backup_broker.subprocess.run", return_value=
+                    subprocess.CompletedProcess([], 40, raw, b"private")) as run:
+                with self.assertRaisesRegex(BackupError, "FEED_UNAVAILABLE"):
+                    _feed_execute({"action": "feed_status"})
+                self.assertEqual(run.call_count, 1)
+
+    def test_retry_uses_fixed_helper_and_never_synthesizes_unsupported_success(self):
+        accepted = subprocess.CompletedProcess([], 0, b"SG_RELEASE_FEED:RETRY_ARMED\n", b"")
+        status_reply = subprocess.CompletedProcess([], 0, (json.dumps(ARMED) + "\n").encode(), b"")
+        with mock.patch("sovagrid_hub.backup_broker.subprocess.run", side_effect=[accepted, status_reply]) as run:
+            self.assertEqual(_feed_execute({"action": "feed_retry", "expected_state": REVISION}),
+                             {"ok": True, "status": ARMED})
+        self.assertEqual(run.call_args_list[0].args[0],
+            ["/usr/bin/python3", "-B", "-I", str(FEED_SCRIPT), "retry", "--expected-state", REVISION])
+        for code, expected in (("ARGS", "FEED_RETRY_UNAVAILABLE"),
+                               ("RETRY_NOT_AVAILABLE", "FEED_RETRY_NOT_AVAILABLE"),
+                               ("CANDIDATE_ACTIVE", "FEED_CANDIDATE_ACTIVE")):
+            with self.subTest(code=code), mock.patch("sovagrid_hub.backup_broker.subprocess.run",
+                    return_value=subprocess.CompletedProcess([], 40,
+                        f"SG_RELEASE_FEED_REFUSE:{code}\n".encode(), b"private")) as run:
+                with self.assertRaisesRegex(BackupError, expected):
+                    _feed_execute({"action": "feed_retry", "expected_state": REVISION})
+                self.assertEqual(run.call_count, 1)
+
     def test_only_fixed_actions_and_a_single_reviewed_revision_cross_socket(self):
         for payload in ({"action": "feed_status"},
                         {"action": "feed_enable", "expected_state": REVISION},
+                        {"action": "feed_retry", "expected_state": REVISION},
                         {"action": "feed_disable", "expected_state": REVISION}):
             raw = (json.dumps(payload) + "\n").encode()
             self.assertEqual(_request(raw), payload)
@@ -65,7 +118,7 @@ class FeedBrokerGrammarTests(unittest.TestCase):
             self.assertEqual(_feed_execute({"action": "feed_status"}),
                              {"ok": True, "status": STATUS})
         self.assertEqual(run.call_args.args[0],
-                         ["/usr/bin/python3", "-B", "-I", str(FEED_SCRIPT), "status"])
+                         ["/usr/bin/python3", "-B", "-I", str(FEED_SCRIPT), "status", "--include-operation"])
         self.assertEqual(run.call_args.kwargs["stderr"], subprocess.DEVNULL)
         self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertLessEqual(run.call_args.kwargs["timeout"], 100)
@@ -91,7 +144,7 @@ class FeedBrokerGrammarTests(unittest.TestCase):
         self.assertEqual(run.call_args_list[0].args[0],
                          ["/usr/bin/python3", "-B", "-I", str(FEED_SCRIPT),
                           "enable", "--expected-state", REVISION])
-        self.assertEqual(run.call_args_list[1].args[0][-1], "status")
+        self.assertEqual(run.call_args_list[1].args[0][-2:], ["status", "--include-operation"])
         for code, expected in (("STATE_CHANGED", "FEED_STATE_CHANGED"),
                                ("HUB_ONLY_UNSUPPORTED", "FEED_HUB_ONLY_UNSUPPORTED"),
                                ("UNCONFIGURED_TRUST", "FEED_UNCONFIGURED_TRUST"),
@@ -107,6 +160,17 @@ class FeedBrokerGrammarTests(unittest.TestCase):
 
 
 class FeedClientTests(unittest.TestCase):
+    def test_retry_preserves_optional_health_and_sends_only_reviewed_revision(self):
+        client = ReleaseFeedBrokerClient()
+        with mock.patch.object(client, "_request", return_value={"ok": True, "status": ARMED}) as request:
+            self.assertEqual(client.retry(REVISION), ARMED)
+        request.assert_called_once_with({"action": "feed_retry", "expected_state": REVISION},
+                                        timeout_seconds=675)
+        for code, status in (("RETRY_NOT_AVAILABLE", 409), ("CANDIDATE_ACTIVE", 409), ("RETRY_UNAVAILABLE", 503)):
+            with self.subTest(code=code), mock.patch.object(client, "_request",
+                    side_effect=BackupClientError(status, code)):
+                with self.assertRaisesRegex(BackupClientError, code):
+                    client.retry(REVISION)
     def test_unavailable_socket_uses_stable_feed_error(self):
         with tempfile.TemporaryDirectory() as directory:
             client = ReleaseFeedBrokerClient(str(Path(directory) / "missing.sock"))
@@ -150,6 +214,7 @@ class FeedApiTests(unittest.TestCase):
         self.feed.status.return_value = STATUS
         self.feed.enable.return_value = ENABLED
         self.feed.disable.return_value = STATUS
+        self.feed.retry.return_value = ARMED
         self.server = make_server(HubApp(self.store, release_feed=self.feed), 0)
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.worker.start()
@@ -230,6 +295,47 @@ class FeedApiTests(unittest.TestCase):
                '"expected_state":"' + REVISION + '"}').encode()
         self.assertEqual(self.request("POST", route, token=self.admin, raw=raw)[0], 400)
         self.feed.enable.assert_not_called()
+
+    def test_retry_has_admin_origin_cas_lock_and_audit_guards(self):
+        route = "/api/v1/release-feed/retry"
+        self.assertEqual(self.request("POST", route, {"expected_state": REVISION})[0], 401)
+        selected = self.store.create_user("selected-retry", PASSWORD, "admin")
+        selected_token = self.request("POST", "/api/v1/session",
+            {"username": "selected-retry", "password": PASSWORD})[1]["token"]
+        self.store.save_server_access_policy("user", (selected["id"],),
+            {"revision": 0, "mode": "selected", "grants": []}, session_token=self.admin)
+        self.assertEqual(self.request("POST", route, {"expected_state": REVISION}, token=selected_token)[0], 403)
+        self.assertEqual(self.request("POST", route, {"expected_state": REVISION}, token=self.admin,
+            origin="https://elsewhere.example")[0], 403)
+        for body in ({}, {"expected_state": "bad"}, {"expected_state": REVISION, "archive_sha256": "a" * 64}):
+            self.assertEqual(self.request("POST", route, body, token=self.admin)[0], 400)
+        self.feed.retry.assert_not_called()
+        self.assertEqual(self.request("POST", route, {"expected_state": REVISION}, token=self.admin), (200, ARMED))
+        self.feed.retry.assert_called_once_with(REVISION)
+        events = self.request("GET", "/api/v1/audit", token=self.admin)[1]["events"]
+        matching = [event for event in events if event["action"] == "release_feed_retry_requested"]
+        self.assertEqual(len(matching), 1)
+        self.assertEqual(json.loads(matching[0]["details"]),
+            {"actor_username": "admin", "expected_state": REVISION})
+        self.feed.retry.side_effect = BackupClientError(409, "STATE_CHANGED")
+        self.assertEqual(self.request("POST", route, {"expected_state": REVISION}, token=self.admin),
+            (409, {"error": "STATE_CHANGED"}))
+
+    def test_retry_rechecks_session_after_helper_and_rejects_busy_guard(self):
+        route = "/api/v1/release-feed/retry"
+        self.server.app.release_feed_lock.acquire()
+        try:
+            self.assertEqual(self.request("POST", route, {"expected_state": REVISION}, token=self.admin),
+                (409, {"error": "STATE_CHANGED"}))
+        finally:
+            self.server.app.release_feed_lock.release()
+        self.feed.retry.assert_not_called()
+        def revoke(_revision):
+            self.store.logout(self.admin)
+            return ARMED
+        self.feed.retry.side_effect = revoke
+        self.assertEqual(self.request("POST", route, {"expected_state": REVISION}, token=self.admin),
+            (401, {"error": "Unauthorized"}))
 
     def test_revoked_admin_cannot_receive_broker_result(self):
         def revoke(_revision):

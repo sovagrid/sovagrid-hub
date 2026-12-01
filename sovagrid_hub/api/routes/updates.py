@@ -128,7 +128,7 @@ class UpdateRoutes(HandlerContext):
             finally:
                 self.app.external_agent_update_lock.release()
             return True
-        if path in ("/api/v1/release-feed/enable", "/api/v1/release-feed/disable"):
+        if path in ("/api/v1/release-feed/enable", "/api/v1/release-feed/disable", "/api/v1/release-feed/retry"):
             if not self._admin() or not self._public_web_origin_ok():
                 return True
             if urlsplit(self.path).query:

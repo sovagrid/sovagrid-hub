@@ -217,6 +217,10 @@ class BackupBrokerClient:
                 raise BackupClientError(429, "Wait before creating another backup")
             if code == "FEED_STATE_CHANGED":
                 raise BackupClientError(409, "STATE_CHANGED")
+            if code in {"FEED_RETRY_NOT_AVAILABLE", "FEED_CANDIDATE_ACTIVE"}:
+                raise BackupClientError(409, code.removeprefix("FEED_"))
+            if code == "FEED_RETRY_UNAVAILABLE":
+                raise BackupClientError(503, "RETRY_UNAVAILABLE")
             if code == "FEED_HUB_ONLY_UNSUPPORTED":
                 raise BackupClientError(409, "HUB_ONLY_UNSUPPORTED")
             if code == "FEED_UNCONFIGURED_TRUST":
@@ -683,7 +687,7 @@ class ReleaseFeedBrokerClient(BackupBrokerClient):
             return self._request(payload, timeout_seconds=timeout_seconds)
         except BackupClientError as exc:
             if exc.status == 503 and str(exc) not in {
-                "UNCONFIGURED_TRUST", "TIMER_UNAVAILABLE", "FEED_UNAVAILABLE"}:
+                "UNCONFIGURED_TRUST", "TIMER_UNAVAILABLE", "FEED_UNAVAILABLE", "RETRY_UNAVAILABLE"}:
                 raise BackupClientError(503, "FEED_UNAVAILABLE") from exc
             raise
 
@@ -707,6 +711,12 @@ class ReleaseFeedBrokerClient(BackupBrokerClient):
             raise BackupClientError(400, "INVALID_REQUEST")
         return self._status(self._feed_request({"action": "feed_disable", "expected_state": expected_state},
                                                timeout_seconds=115))
+
+    def retry(self, expected_state: str) -> FeedStatus:
+        if not isinstance(expected_state, str) or FEED_SHA.fullmatch(expected_state) is None:
+            raise BackupClientError(400, "INVALID_REQUEST")
+        return self._status(self._feed_request({"action": "feed_retry", "expected_state": expected_state},
+                                               timeout_seconds=675))
 
 
 class ExternalAgentUpdateBrokerClient(BackupBrokerClient):

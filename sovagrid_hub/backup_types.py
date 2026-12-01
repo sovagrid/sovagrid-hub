@@ -158,7 +158,14 @@ class FeedLedger(TypedDict):
     last_seen_at: int
 
 
-class FeedStatus(TypedDict):
+class FeedOperation(TypedDict):
+    state: str
+    updated_at: int | None
+    error: str | None
+    retry_available: bool
+
+
+class FeedStatusFields(TypedDict):
     format: int
     channel: str
     enabled: bool
@@ -171,3 +178,7 @@ class FeedStatus(TypedDict):
     installed_manifest_sha256: str | None
     ledger: FeedLedger
     state_revision: str
+
+
+class FeedStatus(FeedStatusFields, total=False):
+    operation: FeedOperation

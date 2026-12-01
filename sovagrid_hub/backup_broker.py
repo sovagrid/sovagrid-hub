@@ -75,6 +75,10 @@ FEED_STATUS_FIELDS = frozenset(("format", "channel", "enabled", "key_id", "avail
                                "timer_installed", "timer_enabled", "timer_active",
                                "manual_candidate_active", "installed_manifest_sha256",
                                "ledger", "state_revision"))
+FEED_OPERATION_ERRORS = frozenset({"FEED_UNAVAILABLE", "INVALID_FEED", "UNCONFIGURED_TRUST",
+    "STATE_CHANGED", "CANDIDATE_ACTIVE", "AUTO_UPDATE_UNAVAILABLE", "AUTO_UPDATE_REFUSED",
+    "STAGING_FAILED", "REPLAY_OR_DOWNGRADE", "ARM_NOT_CONFIRMED", "UPDATE_FAILED",
+    "EXPIRED", "OPERATION_FAILED"})
 
 
 class BrokerRequestFields(WebRequest):
@@ -155,7 +159,7 @@ def _request(raw: bytes) -> BrokerRequest:
         return cast(BrokerRequest, value)
     if action == "feed_status" and set(value) == {"action"}:
         return cast(BrokerRequest, value)
-    if (action in ("feed_enable", "feed_disable") and
+    if (action in ("feed_enable", "feed_disable", "feed_retry") and
             set(value) == {"action", "expected_state"} and
             isinstance(value["expected_state"], str) and
             FEED_SHA.fullmatch(value["expected_state"]) is not None):
@@ -553,8 +557,20 @@ def _stream_send(connection: socket.socket, payload: BrokerRequest) -> None:
 
 
 def _feed_status_shape(value: object) -> TypeGuard[FeedStatus]:
-    if not isinstance(value, dict) or set(value) != FEED_STATUS_FIELDS:
+    if not isinstance(value, dict) or set(value) not in (FEED_STATUS_FIELDS, FEED_STATUS_FIELDS | {"operation"}):
         return False
+    if "operation" in value:
+        operation = value["operation"]
+        if (not isinstance(operation, dict) or set(operation) != {
+                "state", "updated_at", "error", "retry_available"} or
+                not isinstance(operation["state"], str) or operation["state"] not in {
+                    "idle", "armed", "deferred_busy", "applied", "expired", "needs_attention", "failed"} or
+                (operation["updated_at"] is not None and
+                 (type(operation["updated_at"]) is not int or operation["updated_at"] < 0)) or
+                (operation["error"] is not None and (not isinstance(operation["error"], str) or
+                    operation["error"] not in FEED_OPERATION_ERRORS)) or
+                type(operation["retry_available"]) is not bool):
+            return False
     ledger = value["ledger"]
     keys = value["available_keys"]
     return (
@@ -597,7 +613,10 @@ def _feed_command(*arguments: str, timeout: int = 65) -> bytes:
     if result.returncode == 40:
         match = re.fullmatch(rb"SG_RELEASE_FEED_REFUSE:([A-Z][A-Z0-9_]{1,63})\n", raw)
         code = match.group(1).decode("ascii") if match else ""
-        mapped = {"STATE_CHANGED", "HUB_ONLY_UNSUPPORTED", "UNCONFIGURED_TRUST"}
+        mapped = {"STATE_CHANGED", "HUB_ONLY_UNSUPPORTED", "UNCONFIGURED_TRUST",
+                  "RETRY_NOT_AVAILABLE", "CANDIDATE_ACTIVE", "RETRY_UNAVAILABLE"}
+        if code == "ARGS":
+            raise BackupError("FEED_UNSUPPORTED")
         raise BackupError("FEED_" + code if code in mapped else
                           "FEED_TIMER_UNAVAILABLE" if code in ("TIMER_NOT_INSTALLED", "TIMER_UNAVAILABLE")
                           else "FEED_UNAVAILABLE")
@@ -608,16 +627,29 @@ def _feed_command(*arguments: str, timeout: int = 65) -> bytes:
 
 def _feed_execute(payload: BrokerRequest) -> dict[str, object]:
     action = payload["action"]
-    if action == "feed_status":
-        raw = _feed_command("status")
-    else:
-        command = "enable" if action == "feed_enable" else "disable"
-        response = _feed_command(command, "--expected-state", payload["expected_state"], timeout=100)
+    if action != "feed_status":
+        commands = {"feed_enable": "enable", "feed_disable": "disable", "feed_retry": "retry"}
+        command = commands[action]
+        try:
+            response = _feed_command(command, "--expected-state", payload["expected_state"],
+                                     timeout=600 if action == "feed_retry" else 100)
+        except BackupError as exc:
+            if action == "feed_retry" and str(exc) == "FEED_UNSUPPORTED":
+                raise BackupError("FEED_RETRY_UNAVAILABLE") from exc
+            raise
         accepted = (re.fullmatch(rb"SG_RELEASE_FEED:ENABLED:[a-z0-9][a-z0-9-]{0,63}\n", response)
                     is not None if action == "feed_enable"
-                    else response == b"SG_RELEASE_FEED:DISABLED\n")
+                    else response == (b"SG_RELEASE_FEED:RETRY_ARMED\n" if action == "feed_retry"
+                                      else b"SG_RELEASE_FEED:DISABLED\n"))
         if not accepted:
             raise BackupError("FEED_UNAVAILABLE")
+    try:
+        raw = _feed_command("status", "--include-operation")
+    except BackupError as exc:
+        # A legacy helper can explicitly reject this additive status flag.
+        # Unsafe/malformed status must never be hidden by a fallback read.
+        if str(exc) != "FEED_UNSUPPORTED":
+            raise
         raw = _feed_command("status")
     try:
         value = json.loads(raw, object_pairs_hook=_unique)

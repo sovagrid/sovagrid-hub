@@ -91,7 +91,7 @@ class AuditStore(StoreContext):
 
     def audit_release_feed_request(self, action: str, expected_state: str, *,
                                    session_token: str) -> None:
-        if (action not in ("enable", "disable") or
+        if (action not in ("enable", "disable", "retry") or
                 not isinstance(expected_state, str) or
                 re.fullmatch(r"[0-9a-f]{64}", expected_state) is None):
             raise ValueError("Invalid release feed request")
