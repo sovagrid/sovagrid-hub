@@ -3,9 +3,14 @@
 """Evaluate network-check and TLS incidents inside the caller's transaction."""
 
 from __future__ import annotations
+import sqlite3
+from typing import cast
+from ..check_types import CheckDefinition, CheckResult
+from .context import StoreContext
 
 
-def _clear_stale_candidate(store, db, server_id: str, kind: str, now: int, max_gap: int) -> None:
+def _clear_stale_candidate(store: StoreContext, db: sqlite3.Connection, server_id: str,
+                           kind: str, now: int, max_gap: int) -> None:
     # A gap in observations cannot prove that the breach continued throughout.
     candidate = db.execute("SELECT last_seen FROM incident_candidates WHERE server_id=? AND kind=?",
                            (server_id, kind)).fetchone()
@@ -13,8 +18,9 @@ def _clear_stale_candidate(store, db, server_id: str, kind: str, now: int, max_g
         store._clear_incident_candidate(db, server_id, kind)
 
 
-def evaluate_check_incidents(store, db, server_id: str, check_id: str, definition: dict,
-                             result: dict, *, now: int) -> list[dict]:
+def evaluate_check_incidents(store: StoreContext, db: sqlite3.Connection, server_id: str,
+                             check_id: str, definition: CheckDefinition,
+                             result: CheckResult, *, now: int) -> list[dict[str, object]]:
     """Return reachability and TLS transitions in notification order."""
     check_kind = f"check:{check_id}"
     max_gap = max(90, 2 * definition["interval_seconds"])
@@ -28,7 +34,7 @@ def evaluate_check_incidents(store, db, server_id: str, check_id: str, definitio
     events = [event] if event else []
 
     tls_kind = f"tls:{check_id}"
-    days = definition.get("tls_alert_days")
+    days = cast(int | None, definition.get("tls_alert_days"))
     expires_at = result["tls_expires_at"]
     if days is None or expires_at is None:
         # Missing TLS evidence resets the unconfirmed hold and leaves a firing incident open.

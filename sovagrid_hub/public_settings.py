@@ -20,6 +20,8 @@ import socket
 import stat
 import subprocess
 import uuid
+from .web_types import PublicWebConfig, WebConfig, WebJournal, WebRequest
+from typing import cast
 
 
 SCRIPT = Path("/opt/sovagrid-src/sovagrid-blueprint/deploy/public_web.py")
@@ -41,18 +43,18 @@ MAX_RECORDS = 10000
 
 
 class PublicSettingsError(ValueError):
-    def __init__(self, code: str):
+    def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(code)
 
 
 class PublicSettingsClientError(RuntimeError):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str) -> None:
         self.status = status
         super().__init__(message)
 
 
-def _unique(pairs):
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     value = {}
     for key, item in pairs:
         if key in value:
@@ -78,7 +80,7 @@ def valid_id(value: object) -> bool:
         return False
 
 
-def validate_config(value: object) -> dict:
+def validate_config(value: object) -> PublicWebConfig:
     """Mirror the public helper's accepted configuration, then require full form."""
     if not isinstance(value, dict) or set(value) != {
             "mode", "address", "acme_environment", "panel_path", "root_behavior"}:
@@ -109,11 +111,11 @@ def validate_config(value: object) -> dict:
                 address.endswith((".local", ".localhost", ".internal", ".test",
                                   ".invalid", ".example"))):
             raise PublicSettingsError("INVALID_REQUEST")
-    return dict(value)
+    return cast(PublicWebConfig, dict(value))
 
 
-def validate_reply(action: str, value: object, *, config: dict | None = None,
-                   source_sha: str | None = None) -> dict:
+def validate_reply(action: str, value: object, *, config: WebConfig | None = None,
+                   source_sha: str | None = None) -> dict[str, object]:
     """Reject additional helper fields and contradictions before crossing trust boundary."""
     if not isinstance(value, dict) or value.get("protocol") != 1 or type(value.get("protocol")) is not int:
         raise PublicSettingsError("UNAVAILABLE")
@@ -142,6 +144,7 @@ def validate_reply(action: str, value: object, *, config: dict | None = None,
         elif value["config"] is not None or value["expected_state_sha256"] is not None:
             raise PublicSettingsError("UNAVAILABLE")
         return value
+    expected_config = cast(PublicWebConfig, config)
     fields = {"protocol", "ok", "config", "expected_state_sha256",
               "source_manifest_sha256", "changed", "url", "certificate_verified"}
     if action == "apply":
@@ -151,8 +154,8 @@ def validate_reply(action: str, value: object, *, config: dict | None = None,
             not valid_hash(value["source_manifest_sha256"]) or
             type(value["changed"]) is not bool or
             type(value["certificate_verified"]) is not bool or
-            value["url"] != "https://" + ("[" + config["address"] + "]" if ":" in config["address"]
-                                           else config["address"])):
+            value["url"] != "https://" + ("[" + expected_config["address"] + "]" if ":" in expected_config["address"]
+                                           else expected_config["address"])):
         raise PublicSettingsError("UNAVAILABLE")
     if action == "preview":
         if value["certificate_verified"] is not False:
@@ -160,12 +163,12 @@ def validate_reply(action: str, value: object, *, config: dict | None = None,
     elif (value["enabled"] is not True or
           value["expected_state_sha256"] is None or
           value["source_manifest_sha256"] != source_sha or
-          value["certificate_verified"] is not (config["acme_environment"] == "production")):
+          value["certificate_verified"] is not (expected_config["acme_environment"] == "production")):
         raise PublicSettingsError("UNAVAILABLE")
     return value
 
 
-def validate_request(action: str, value: object) -> dict:
+def validate_request(action: str, value: object) -> WebRequest:
     if action == "status":
         if value != {}:
             raise PublicSettingsError("INVALID_REQUEST")
@@ -183,7 +186,7 @@ def validate_request(action: str, value: object) -> dict:
                 not valid_hash(value["source_manifest_sha256"]) or
                 not valid_id(value["request_id"])):
             raise PublicSettingsError("INVALID_REQUEST")
-        return {**value, "config": validate_config(value["config"])}
+        return cast(WebRequest, {**value, "config": validate_config(value["config"])})
     raise PublicSettingsError("INVALID_REQUEST")
 
 
@@ -194,19 +197,19 @@ class PublicSettingsExecutor:
     helper_errors = HELPER_ERRORS
 
     def __init__(self, *, script: Path = SCRIPT, requests: Path = REQUESTS,
-                 uid: int = 0):
+                 uid: int = 0) -> None:
         self.script, self.requests, self.uid = script, requests, uid
 
     @staticmethod
-    def _validate_request(action: str, value: object) -> dict:
+    def _validate_request(action: str, value: object) -> WebRequest:
         return validate_request(action, value)
 
     @staticmethod
-    def _validate_reply(action: str, value: object, *, config: dict | None,
-                        source_sha: str | None) -> dict:
+    def _validate_reply(action: str, value: object, *, config: WebConfig | None,
+                        source_sha: str | None) -> dict[str, object]:
         return validate_reply(action, value, config=config, source_sha=source_sha)
 
-    def _command(self, action: str, value: dict) -> dict:
+    def _command(self, action: str, value: WebRequest) -> dict[str, object]:
         if self.script != self.expected_script or action not in {"status", "preview", "apply", "disable"}:
             raise PublicSettingsError("UNAVAILABLE")
         payload = ({key: item for key, item in value.items() if key != "request_id"}
@@ -242,7 +245,7 @@ class PublicSettingsExecutor:
         return self._validate_reply(action, response, config=value.get("config"),
                                     source_sha=value.get("source_manifest_sha256"))
 
-    def _journal_directory(self):
+    def _journal_directory(self) -> None:
         parent = self.requests.parent
         info = parent.lstat()
         if (not stat.S_ISDIR(info.st_mode) or info.st_uid != self.uid or
@@ -259,14 +262,14 @@ class PublicSettingsExecutor:
             raise PublicSettingsError("UNAVAILABLE")
 
     @staticmethod
-    def _sync(path: Path):
+    def _sync(path: Path) -> None:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
 
-    def _read(self, request_id: str) -> dict | None:
+    def _read(self, request_id: str) -> WebJournal | None:
         path = self.requests / request_id
         try:
             info = path.lstat()
@@ -313,9 +316,9 @@ class PublicSettingsExecutor:
                 (not isinstance(value["result"], str) or
                  value["result"] not in self.helper_errors | {"UNAVAILABLE", "UNCERTAIN"})):
             raise PublicSettingsError("UNAVAILABLE")
-        return value
+        return cast(WebJournal, value)
 
-    def _write(self, record: dict, *, create: bool):
+    def _write(self, record: WebJournal, *, create: bool) -> None:
         path = self.requests / record["request_id"]
         raw = _canonical(record)
         if len(raw) > MAX_JOURNAL:
@@ -334,7 +337,7 @@ class PublicSettingsExecutor:
             temporary.unlink(missing_ok=True)
             raise
 
-    def execute(self, action: str, value: dict) -> dict:
+    def execute(self, action: str, value: object) -> dict[str, object]:
         value = self._validate_request(action, value)
         if action not in {"apply", "disable"}:
             return self._command(action, value)
@@ -348,9 +351,9 @@ class PublicSettingsExecutor:
             if record["request_sha256"] != digest or recorded_action != action:
                 raise PublicSettingsError("KEY_REUSED")
             if record["phase"] == "complete":
-                return record["result"]
+                return cast(dict[str, object], record["result"])
             if record["phase"] == "failed":
-                raise PublicSettingsError(record["result"])
+                raise PublicSettingsError(cast(str, record["result"]))
             raise PublicSettingsError("UNCERTAIN")
         if len(list(self.requests.iterdir())) >= MAX_RECORDS:
             raise PublicSettingsError("REQUEST_LIMIT")
@@ -377,16 +380,16 @@ class PublicSettingsClient:
     label = "Public Web"
     helper_errors = HELPER_ERRORS
 
-    def __init__(self, socket_path: str = SOCKET):
+    def __init__(self, socket_path: str = SOCKET) -> None:
         self.socket_path = socket_path
 
     @staticmethod
-    def _validate_request(action: str, value: object) -> dict:
+    def _validate_request(action: str, value: object) -> WebRequest:
         return validate_request(action, value)
 
     @staticmethod
-    def _validate_reply(action: str, value: object, *, config: dict | None,
-                        source_sha: str | None) -> dict:
+    def _validate_reply(action: str, value: object, *, config: WebConfig | None,
+                        source_sha: str | None) -> dict[str, object]:
         return validate_reply(action, value, config=config, source_sha=source_sha)
 
     def _error_status(self, code: str) -> tuple[int, str]:
@@ -403,7 +406,7 @@ class PublicSettingsClient:
             return 503, "Public Web unavailable; refresh status"
         return 503, "Invalid Public Web broker reply"
 
-    def _request(self, action: str, value: dict, *, timeout: int = 645) -> dict:
+    def _request(self, action: str, value: object, *, timeout: int = 645) -> dict[str, object]:
         try:
             value = self._validate_request(action, value)
         except PublicSettingsError as exc:
@@ -446,14 +449,14 @@ class PublicSettingsClient:
         except PublicSettingsError as exc:
             raise PublicSettingsClientError(503, f"Invalid {self.label} broker reply") from exc
 
-    def status(self) -> dict:
+    def status(self) -> dict[str, object]:
         return self._request("status", {}, timeout=75)
 
-    def preview(self, config: dict) -> dict:
+    def preview(self, config: object) -> dict[str, object]:
         return self._request("preview", {"config": config}, timeout=120)
 
-    def apply(self, config: dict, expected_state_sha256: str | None,
-              source_manifest_sha256: str, request_id: str) -> dict:
+    def apply(self, config: object, expected_state_sha256: str | None,
+              source_manifest_sha256: str, request_id: str) -> dict[str, object]:
         return self._request("apply", {"config": config,
                                        "expected_state_sha256": expected_state_sha256,
                                        "source_manifest_sha256": source_manifest_sha256,

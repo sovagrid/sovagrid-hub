@@ -5,13 +5,16 @@
 from __future__ import annotations
 
 import time
+import sqlite3
+from typing import Mapping, cast
 import uuid
 
 from .constants import MAINTENANCE_MAX_SECONDS, MAINTENANCE_MIN_SECONDS
 from .errors import MaintenanceConflict
+from .context import StoreContext
 
 
-class MaintenanceStore:
+class MaintenanceStore(StoreContext):
     """Per-server notification maintenance windows.
 
     Composed by Store; uses its connection and authorization helpers.
@@ -19,13 +22,13 @@ class MaintenanceStore:
     """
 
     @staticmethod
-    def _maintenance_status(row, now: int) -> dict:
+    def _maintenance_status(row: sqlite3.Row | Mapping[str, object], now: int) -> dict[str, object]:
         result = dict(row)
         result["status"] = ("cancelled" if row["cancelled_at"] is not None else
-                            "active" if row["starts_at"] <= now < row["ends_at"] else "ended")
+                            "active" if cast(int, row["starts_at"]) <= now < cast(int, row["ends_at"]) else "ended")
         return result
 
-    def maintenance_windows(self, server_id: str, now: int | None = None, *, session_token=None) -> list[dict] | None:
+    def maintenance_windows(self, server_id: str, now: int | None = None, *, session_token: str | None = None) -> list[dict[str, object]] | None:
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             db.execute("BEGIN")
@@ -37,7 +40,7 @@ class MaintenanceStore:
                                  ORDER BY starts_at DESC, id DESC LIMIT 100""", (server_id,)).fetchall()
             return [self._maintenance_status(row, now) for row in rows]
 
-    def create_maintenance(self, server_id: str, payload: object, now: int | None = None, *, session_token: str | None = None) -> dict:
+    def create_maintenance(self, server_id: str, payload: object, now: int | None = None, *, session_token: str | None = None) -> dict[str, object]:
         now = int(time.time()) if now is None else now
         if not isinstance(payload, dict) or set(payload) != {"ends_at", "reason"}:
             raise ValueError("Expected ends_at and reason")
@@ -77,7 +80,7 @@ class MaintenanceStore:
             return {"id": window_id, "server_id": server_id, "starts_at": now,
                     "ends_at": ends_at, "reason": reason, "cancelled_at": None, "status": "active"}
 
-    def cancel_maintenance(self, server_id: str, window_id: str, now: int | None = None, *, session_token: str | None = None) -> tuple[dict, list[dict]] | None:
+    def cancel_maintenance(self, server_id: str, window_id: str, now: int | None = None, *, session_token: str | None = None) -> tuple[dict[str, object], list[dict[str, object]]] | None:
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -87,7 +90,7 @@ class MaintenanceStore:
                              (window_id, server_id)).fetchone()
             if row is None:
                 return None
-            if row["cancelled_at"] is not None or not row["starts_at"] <= now < row["ends_at"]:
+            if row["cancelled_at"] is not None or not cast(int, row["starts_at"]) <= now < cast(int, row["ends_at"]):
                 raise MaintenanceConflict("Maintenance window is no longer active")
             db.execute("UPDATE maintenance_windows SET cancelled_at=? WHERE id=?", (now, window_id))
             self._audit_account(db, identity, "maintenance_cancelled", server_id, window_id, now=now)

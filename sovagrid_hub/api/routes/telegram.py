@@ -5,11 +5,16 @@
 from __future__ import annotations
 
 import re
+from typing import cast
+from ..context import HandlerContext
 from ...telegram_runtime import TelegramActivationError, TelegramModeError, TelegramStorageError
 
+from urllib.parse import SplitResult
 
-class TelegramRoutes:
-    def _get_telegram(self, url) -> bool:
+
+
+class TelegramRoutes(HandlerContext):
+    def _get_telegram(self, url: SplitResult) -> bool:
         if url.path == "/api/v1/telegram":
             if self.app.telegram is None:
                 self._error(503, "Telegram management is unavailable")
@@ -18,7 +23,7 @@ class TelegramRoutes:
             return True
         return False
 
-    def _post_telegram(self, path) -> bool:
+    def _post_telegram(self, path: str) -> bool:
         if path == "/api/v1/telegram/token":
             if self.app.telegram is None:
                 self._error(503, "Telegram management is unavailable")
@@ -94,7 +99,7 @@ class TelegramRoutes:
                 if binding is None:
                     self._error(404, "Telegram request not found")
                     return True
-                self.app.telegram.notify_pairing_result(chat_id, binding["role"])
+                self.app.telegram.notify_pairing_result(chat_id, cast(str, binding["role"]))
             else:
                 if data != {}:
                     self._error(400, "Expected an empty object")
@@ -116,7 +121,7 @@ class TelegramRoutes:
             return True
         return False
 
-    def _delete_telegram(self, url) -> bool:
+    def _delete_telegram(self, url: SplitResult) -> bool:
         path = url.path
         if path == "/api/v1/telegram/token":
             if self.app.telegram is None:

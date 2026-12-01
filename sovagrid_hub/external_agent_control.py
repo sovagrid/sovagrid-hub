@@ -107,8 +107,8 @@ def valid_result(action: str, value: object) -> bool:
             value["explicit_review_required"] is True):
         return False
     if action == "external_preview":
-        return value["apply_blockers"] == (["EXTERNAL_AGENT_PREFLIGHT_REQUIRED"]
-                if value["apply_supported"] else ["TRIAL_CAPABILITY_MISSING"])
+        return bool(value["apply_blockers"] == (["EXTERNAL_AGENT_PREFLIGHT_REQUIRED"]
+                if value["apply_supported"] else ["TRIAL_CAPABILITY_MISSING"]))
     return (value["apply_supported"] is True and value["apply_blockers"] == [] and
             type(value["candidate_agent_file_count"]) is int and
             0 < value["candidate_agent_file_count"] <= 256 and

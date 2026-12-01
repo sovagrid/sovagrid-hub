@@ -13,6 +13,8 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
+from .telemetry_types import ProcessDetails, ContainersSnapshot
 
 from .agent_maintenance import AgentMaintenanceStore, migrate_agent_maintenance
 from .agent_management import AgentManagementStore, migrate_agent_management
@@ -124,8 +126,8 @@ class Store(
 ):
     """Public persistence facade composed from explicit domain mixins."""
 
-    def __init__(self, path: str | Path, *, offline_seconds: int = 120, thresholds: dict | None = None,
-                 mfa_key: bytes | None = None, mfa_enrollment: bool = False):
+    def __init__(self, path: str | Path, *, offline_seconds: int = 120, thresholds: dict[str, float] | None = None,
+                 mfa_key: bytes | None = None, mfa_enrollment: bool = False) -> None:
         self.path = str(path)
         self._mfa_crypto = MfaCrypto(mfa_key) if mfa_key is not None else None
         self._mfa_enrollment = mfa_enrollment and self._mfa_crypto is not None
@@ -134,17 +136,17 @@ class Store(
         # Process names are transient diagnostics. Keep only the newest report
         # in memory; historical metrics never persist individual processes.
         self._processes_lock = threading.Lock()
-        self._latest_processes: dict[str, tuple[int, int, list[dict] | None]] = {}
+        self._latest_processes: dict[str, tuple[int, int, list[ProcessDetails] | None]] = {}
         # Container names and image tags are transient diagnostics. Persisting
         # them every 30 seconds would inflate SQLite and retain old inventory.
-        self._latest_containers: dict[str, tuple[int, int, dict | None]] = {}
+        self._latest_containers: dict[str, tuple[int, int, ContainersSnapshot | None]] = {}
         # Journal text and process names stay transient. Keep at most 32 recent
         # bounded results in this Hub process; never persist them in SQLite.
         self._journal_lock = threading.RLock()
         self._journal_outputs: dict[str, tuple[float, str]] = {}
 
     @contextmanager
-    def connection(self):
+    def connection(self) -> Iterator[sqlite3.Connection]:
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
@@ -158,7 +160,7 @@ class Store(
         finally:
             db.close()
 
-    def initialize(self, username: str, password: str):
+    def initialize(self, username: str, password: str) -> None:
         if not 1 <= len(username) <= 80 or not username.isprintable():
             raise ValueError("Username must contain 1–80 printable characters")
         if not 12 <= len(password) <= 1024:
@@ -324,7 +326,7 @@ class Store(
                        (str(uuid.uuid4()), username, salt, digest, now, now))
         os.chmod(self.path, 0o600)
 
-    def migrate(self):
+    def migrate(self) -> None:
         """Add columns introduced since the first MVP without resetting the database."""
         with self.connection() as db:
             # DDL must roll back with its backfill. Otherwise an interruption
@@ -489,14 +491,14 @@ class Store(
             migrate_filesystem_alerts(db)
 
     @contextmanager
-    def authorized_admin_session(self, token: str):
+    def authorized_admin_session(self, token: str) -> Iterator[None]:
         """Serialize an external admin side effect with logout/password change."""
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._require_unrestricted_admin(db, token)
             yield
 
-    def logout(self, token: str):
+    def logout(self, token: str) -> None:
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         with self._journal_lock:
             with self.connection() as db:

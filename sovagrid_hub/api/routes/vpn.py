@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import re
+from typing import cast
 import time
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, SplitResult
+from ..context import HandlerContext
 from ...auth import AuthenticationError, AuthorizationError
 from ...store import AmneziaControlUnavailable, IdempotencyConflict
 from ...vpn_actions import build_vpn_command
@@ -14,8 +16,9 @@ from ...amnezia_actions import TARGETS as AMNEZIA_TARGETS, build_amnezia_command
 from ...vpn_status import read_vpn_status
 
 
-class VPNRoutes:
-    def _get_vpn(self, url) -> bool:
+
+class VPNRoutes(HandlerContext):
+    def _get_vpn(self, url: SplitResult) -> bool:
         if url.path == "/api/v1/vpn":
             self._send(200, {"vpn": read_vpn_status(self.app.vpn_status_path)})
             return True
@@ -51,7 +54,7 @@ class VPNRoutes:
             return True
         return False
 
-    def _post_vpn(self, path) -> bool:
+    def _post_vpn(self, path: str) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/vpn/actions", path)
         if match:
             keys = self.headers.get_all("Idempotency-Key", [])
@@ -91,9 +94,11 @@ class VPNRoutes:
                 return True
             try:
                 command = build_amnezia_command(data)
+                # The command builder validated the action and target strings.
+                data = cast(dict[str, object], data)
                 job, created = self.app.store.queue_web_job(
                     match.group(1), self._token(), command, keys[0],
-                    require_amnezia_ready=data["target"] if data["action"] != "status" else None,
+                    require_amnezia_ready=cast(str, data["target"]) if data["action"] != "status" else None,
                     allow_amnezia_marker=True)
             except KeyError:
                 self._error(404, "Server not found")

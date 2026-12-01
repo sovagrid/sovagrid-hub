@@ -4,9 +4,13 @@
 
 from __future__ import annotations
 
+import sqlite3
 import hashlib
 import json
 import re
+from typing import cast
+
+from .alert_types import ContainerRule, ContainerEvidence, ContainerObservation
 
 
 MAX_RULES = 12
@@ -25,7 +29,7 @@ class ContainerAlertInventoryUnavailable(Exception):
     """A newly selected name is absent from a fresh, complete Docker list."""
 
 
-def validate_settings(payload: object) -> tuple[int, int, list[dict]]:
+def validate_settings(payload: object) -> tuple[int, int, list[ContainerRule]]:
     if not isinstance(payload, dict) or set(payload) != {"revision", "hold_seconds", "rules"}:
         raise ValueError("Expected revision, hold_seconds and rules")
     revision = payload["revision"]
@@ -37,7 +41,7 @@ def validate_settings(payload: object) -> tuple[int, int, list[dict]]:
         raise ValueError("Container alert hold must be 0–86400 seconds")
     if not isinstance(rules, list) or len(rules) > MAX_RULES:
         raise ValueError("At most 12 Docker alert rules are supported")
-    clean = []
+    clean: list[ContainerRule] = []
     names = set()
     for rule in rules:
         if (not isinstance(rule, dict) or set(rule) != RULE_FIELDS or
@@ -49,7 +53,7 @@ def validate_settings(payload: object) -> tuple[int, int, list[dict]]:
         if name in names:
             raise ValueError("Duplicate Docker alert name")
         names.add(name)
-        clean.append({key: rule[key] for key in ("name", "stopped", "unhealthy", "missing")})
+        clean.append(cast(ContainerRule, {key: rule[key] for key in ("name", "stopped", "unhealthy", "missing")}))
     if len(json.dumps(clean, separators=(",", ":")).encode("ascii")) > 4096:
         raise ValueError("Docker alert rules exceed 4 KiB")
     return revision, hold, clean
@@ -61,21 +65,21 @@ def kind(name: str) -> str:
     return "container:" + hashlib.sha256(name.encode("ascii")).hexdigest()
 
 
-def evidence(snapshot: dict | None, *, metric_collected_at: int,
-             received_at: int, now: int) -> dict:
+def evidence(snapshot: object, *, metric_collected_at: int,
+             received_at: int, now: int) -> ContainerEvidence:
     """Only a newest, recent, complete Docker list can prove a transition.
 
     An Engine `unknown` item state is unknown for that one rule. Names are
     case sensitive, matching Docker's own container identity convention.
     """
-    unavailable = {"source_status": "unavailable", "observed_at": None, "states": {},
+    unavailable: ContainerEvidence = {"source_status": "unavailable", "observed_at": None, "states": {},
                    "names": frozenset()}
     if not isinstance(snapshot, dict):
         return unavailable
     observed = snapshot.get("collected_at")
     if type(observed) is not int:
         return unavailable
-    result = {**unavailable, "observed_at": observed}
+    result: ContainerEvidence = {**unavailable, "observed_at": observed}
     # Hub receipt time and Agent collection time each compare against their
     # own clock. Comparing observed directly with Hub `now` would reject a
     # healthy remote Agent when the machines differ by two minutes.
@@ -112,7 +116,7 @@ def evidence(snapshot: dict | None, *, metric_collected_at: int,
             "names": frozenset(names)}
 
 
-def observation(rule: dict, source: dict) -> dict:
+def observation(rule: ContainerRule, source: ContainerEvidence) -> ContainerObservation:
     name = rule["name"]
     if source["source_status"] != "ok":
         status = "unknown"
@@ -121,7 +125,7 @@ def observation(rule: dict, source: dict) -> dict:
     return {"name": name, "status": status}
 
 
-def migrate(db) -> None:
+def migrate(db: sqlite3.Connection) -> None:
     """Run inside the caller's SQLite migration transaction."""
     db.execute("""CREATE TABLE IF NOT EXISTS container_alert_settings (
         server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,

@@ -4,6 +4,11 @@
 
 from __future__ import annotations
 
+import sqlite3
+from typing import Mapping, cast
+from ..telemetry_types import Metric, MetricDetails, ContainersSnapshot
+from ..alert_types import FilesystemSettings, ContainerSettings
+from .context import StoreContext
 from ..container_alerts import (
     evidence as container_alert_evidence,
     kind as container_alert_kind,
@@ -18,9 +23,9 @@ from .constants import ALERT_FIELDS, PRESSURE_ALERT_FIELDS, ROOT_INODE_ALERT_KIN
 from .metrics import root_inode_percent
 
 
-def evaluate_metric_incidents(store, db, server_id: str, data: dict, details: dict,
-                              containers: dict | None, *, last_seen: int | None,
-                              previous_collected_at: int | None, now: int) -> list[dict]:
+def evaluate_metric_incidents(store: StoreContext, db: sqlite3.Connection, server_id: str, data: Metric, details: MetricDetails,
+                              containers: ContainersSnapshot | None, *, last_seen: int | None,
+                              previous_collected_at: int | None, now: int) -> list[dict[str, object]]:
     """Return ordered transitions for maintenance and notification processing."""
     settings = store._monitoring_settings(db)
     pressure_settings = store._pressure_settings(db)
@@ -34,9 +39,9 @@ def evaluate_metric_incidents(store, db, server_id: str, data: dict, details: di
     hold_seconds = settings["trigger_minutes"] * 60
     events = [store._set_incident(db, server_id, "offline", False, now)]
     for kind, field in ALERT_FIELDS.items():
-        threshold = float(settings[kind])
-        events.append(store._set_incident(db, server_id, kind, data[field] >= threshold,
-                                         now, data[field], threshold, hold_seconds))
+        threshold = float(cast(float, cast(Mapping[str, object], settings)[kind]))
+        events.append(store._set_incident(db, server_id, kind, cast(float, cast(Mapping[str, object], data)[field]) >= threshold,
+                                         now, cast(float, cast(Mapping[str, object], data)[field]), threshold, hold_seconds))
 
     if "services" in details:
         failed = details["services"]["failed_count"]
@@ -46,19 +51,20 @@ def evaluate_metric_incidents(store, db, server_id: str, data: dict, details: di
         # Missing systemd inventory cannot confirm recovery or a continued hold.
         store._clear_incident_candidate(db, server_id, "failed_services")
 
+    pressure_threshold: float | None
     for kind, path in PRESSURE_ALERT_FIELDS.items():
-        threshold = pressure_settings["thresholds"][kind]
-        value = details
+        pressure_threshold = pressure_settings["thresholds"][kind]
+        value: object = details
         for part in path:
             value = value.get(part) if isinstance(value, dict) else None
-        if threshold is None:
+        if pressure_threshold is None:
             # Disabling a PSI rule is a known recovery on the next sample.
             events.append(store._set_incident(db, server_id, kind, False, now))
         elif value is None:
             store._clear_incident_candidate(db, server_id, kind)
         else:
-            events.append(store._set_incident(db, server_id, kind, value >= threshold,
-                                             now, value, threshold, pressure_settings["hold_seconds"]))
+            events.append(store._set_incident(db, server_id, kind, cast(float, value) >= pressure_threshold,
+                                             now, cast(float, value), pressure_threshold, pressure_settings["hold_seconds"]))
 
     inode_threshold = inode_settings["threshold_percent"]
     if inode_threshold is None:
@@ -87,7 +93,7 @@ def evaluate_metric_incidents(store, db, server_id: str, data: dict, details: di
     return [event for event in events if event is not None]
 
 
-def _evaluate_filesystem_alerts(store, db, server_id, details, settings, collected_at, now):
+def _evaluate_filesystem_alerts(store: StoreContext, db: sqlite3.Connection, server_id: str, details: MetricDetails, settings: FilesystemSettings, collected_at: int, now: int) -> list[dict[str, object] | None]:
     source = filesystem_alert_evidence(details, observed_at=collected_at, received_at=now, now=now)
     last_observed_at = settings["last_observed_at"]
     if last_observed_at is not None and collected_at <= last_observed_at:
@@ -111,7 +117,7 @@ def _evaluate_filesystem_alerts(store, db, server_id, details, settings, collect
     return events
 
 
-def _evaluate_container_alerts(store, db, server_id, containers, settings, collected_at, now):
+def _evaluate_container_alerts(store: StoreContext, db: sqlite3.Connection, server_id: str, containers: ContainersSnapshot | None, settings: ContainerSettings, collected_at: int, now: int) -> list[dict[str, object] | None]:
     source = container_alert_evidence(
         containers, metric_collected_at=collected_at, received_at=now, now=now)
     if source["source_status"] != "ok":
@@ -120,7 +126,7 @@ def _evaluate_container_alerts(store, db, server_id, containers, settings, colle
             store._clear_incident_candidate(db, server_id, container_alert_kind(rule["name"]))
         return []
 
-    observed_at = source["observed_at"]
+    observed_at = cast(int, source["observed_at"])
     last_observed_at = settings["last_observed_at"]
     if last_observed_at is not None and observed_at <= last_observed_at:
         return []

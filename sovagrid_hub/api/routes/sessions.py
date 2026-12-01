@@ -2,6 +2,11 @@
 # Copyright (C) 2026 Jigokuraku01
 """Password and SSH entry, session lifecycle and second-factor routes."""
 
+from urllib.parse import SplitResult
+
+from ..context import HandlerContext
+from ...auth_types import AccountChange, FactorProof, FactorState, FirstFactorResult, MfaSetup, ProofResult
+from typing import cast
 from ...mfa import validate_factor_password, validate_proof
 
 SESSION = "/api/v1/session"
@@ -18,8 +23,10 @@ SETTINGS_OPERATIONS = {
 }
 
 
-class SessionRoutes:
-    def _get_session(self, url) -> bool:
+
+
+class SessionRoutes(HandlerContext):
+    def _get_session(self, url: SplitResult) -> bool:
         path = url.path
         if path not in (SESSION, SESSION_ACCESS, MFA):
             return False
@@ -39,7 +46,7 @@ class SessionRoutes:
                     self._send(200, info)
         return True
 
-    def _post_session(self, url) -> bool:
+    def _post_session(self, url: SplitResult) -> bool:
         path = url.path
         if path == SESSION:
             self._login_with_password()
@@ -59,7 +66,7 @@ class SessionRoutes:
             self._handle_mfa_post(operation)
         return True
 
-    def _delete_session(self, url) -> bool:
+    def _delete_session(self, url: SplitResult) -> bool:
         if url.path != SESSION:
             return False
         if self._authenticated("viewer"):
@@ -69,7 +76,7 @@ class SessionRoutes:
             self._send(200, {"revoked": True})
         return True
 
-    def _login_with_password(self):
+    def _login_with_password(self) -> None:
         data = self._body()
         if data is None:
             return
@@ -91,9 +98,9 @@ class SessionRoutes:
         elif state == "invalid":
             self._error(401, "Invalid credentials")
         else:
-            self._send_login_session(result)
+            self._send_login_session(cast(FirstFactorResult, result))
 
-    def _login_with_grant(self):
+    def _login_with_grant(self) -> None:
         data = self._body(max_size=128, reject_duplicate_keys=True)
         if data is None:
             return
@@ -106,9 +113,9 @@ class SessionRoutes:
         elif state == "invalid":
             self._error(401, "Invalid or expired SSH grant")
         else:
-            self._send_login_session(result)
+            self._send_login_session(cast(FirstFactorResult, result))
 
-    def _send_login_session(self, result):
+    def _send_login_session(self, result: FirstFactorResult) -> None:
         if isinstance(result, dict):
             self._send(202, {"challenge": result})
             return
@@ -119,7 +126,7 @@ class SessionRoutes:
         else:
             self._send(200, {"token": token, **info})
 
-    def _change_session_password(self):
+    def _change_session_password(self) -> None:
         data = self._body()
         if data is None:
             return
@@ -154,7 +161,7 @@ class SessionRoutes:
         else:
             self._send(200, {"changed": True, "sessions_revoked": True})
 
-    def _handle_mfa_post(self, operation):
+    def _handle_mfa_post(self, operation: str | None) -> None:
         is_challenge = operation is None
         data = self._body(max_size=256 if is_challenge or operation == "confirm" else 8192,
                           reject_duplicate_keys=True)
@@ -164,6 +171,8 @@ class SessionRoutes:
             self._error(400, "Expected an object")
             return
 
+        result: FirstFactorResult | MfaSetup | AccountChange | None
+        state: FactorState
         if is_challenge:
             if set(data) != {"id", "method", "code"}:
                 self._error(400, "Expected id, method and code")
@@ -171,7 +180,7 @@ class SessionRoutes:
             state, result = self.app.store.complete_mfa_challenge(
                 data["id"], data["method"], data["code"], self._source_ip())
         else:
-            response = self._change_mfa_settings(operation, data)
+            response = self._change_mfa_settings(cast(str, operation), data)
             if response is None:
                 return
             state, result = response
@@ -181,13 +190,13 @@ class SessionRoutes:
         elif state == "invalid":
             self._error(401 if is_challenge else 403, "Invalid or expired second-factor proof")
         elif is_challenge:
-            self._send_login_session(result)
+            self._send_login_session(cast(FirstFactorResult, result))
         elif operation == "setup":
             self._send(200, {"setup": result})
         else:
-            self._send(200, self.app.close_revoked(result))
+            self._send(200, self.app.close_revoked(cast(AccountChange, result)))
 
-    def _change_mfa_settings(self, operation, data):
+    def _change_mfa_settings(self, operation: str, data: dict[str, object]) -> ProofResult[MfaSetup | AccountChange] | None:
         token, source = self._token(), self._source_ip()
         if operation == "confirm":
             if set(data) != {"id", "code"}:
@@ -195,14 +204,15 @@ class SessionRoutes:
                 return None
             return self.app.store.confirm_mfa_setup(token, data["id"], data["code"], source)
         if operation == "setup" and set(data) == {"password"}:
-            proof = None
+            proof: FactorProof | None = None
         elif set(data) == {"password", "method", "code"}:
-            proof = data["method"], validate_proof(data["method"], data["code"])
+            proof = cast(str, data["method"]), validate_proof(data["method"], data["code"])
         else:
             self._error(400, "Expected password and any required second-factor proof")
             return None
         password = data["password"]
         validate_factor_password(password)
+        password = cast(str, password)
         if operation == "setup":
             return self.app.store.begin_mfa_setup(token, password, proof, source)
         return self.app.store.change_mfa_factor(token, password, proof, operation, source)

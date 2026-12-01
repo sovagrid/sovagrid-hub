@@ -9,10 +9,22 @@ supported. The Hub never accepts Docker flags, paths or plaintext profiles.
 from __future__ import annotations
 
 import base64
+import binascii
 import ipaddress
 import json
 import re
 import shlex
+from typing import TypedDict
+from .job_types import JobSnapshot
+
+
+class AmneziaStatus(TypedDict):
+    source_status: str
+    target: str
+    observed_at: int | None
+    enrolled: bool
+    recovery_required: bool
+    owned_clients: list[str]
 
 
 HELPER = "/usr/local/bin/sovagrid-amnezia-ctl"
@@ -49,7 +61,7 @@ def status_command(target: str) -> str:
     return f"{HELPER} status {target}"
 
 
-def _unique_pairs(pairs):
+def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result = {}
     for key, value in pairs:
         if key in result:
@@ -63,7 +75,7 @@ def _recipient(value: object) -> str:
         raise ValueError("Invalid profile recipient key")
     try:
         raw = base64.urlsafe_b64decode(value + "=")
-    except (ValueError, base64.binascii.Error) as exc:
+    except (ValueError, binascii.Error) as exc:
         raise ValueError("Invalid profile recipient key") from exc
     if (len(raw) != 65 or raw[0] != 4 or
             base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii") != value):
@@ -131,7 +143,7 @@ def _confirmation(value: object) -> str:
         raise ValueError("Invalid Amnezia settings confirmation")
     try:
         raw = base64.urlsafe_b64decode(value + "=")
-    except (ValueError, base64.binascii.Error) as exc:
+    except (ValueError, binascii.Error) as exc:
         raise ValueError("Invalid Amnezia settings confirmation") from exc
     if len(raw) != 32 or base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii") != value:
         raise ValueError("Invalid Amnezia settings confirmation")
@@ -184,6 +196,7 @@ def is_amnezia_command(command: str) -> bool:
         if len(argv) < 3 or argv[0] != HELPER or argv[2] not in TARGETS:
             return False
         action = argv[1]
+        data: dict[str, object]
         if action in ("status", "settings-preview") and len(argv) == 3:
             data = {"action": action, "target": argv[2]}
         elif action in ("settings-plan", "settings-intent", "settings-apply") and len(argv) == (
@@ -220,11 +233,11 @@ def is_amnezia_command(command: str) -> bool:
         return False
 
 
-def control_status(job: dict | None, now: int, target: str = "awg2") -> dict:
+def control_status(job: JobSnapshot | None, now: int, target: str = "awg2") -> AmneziaStatus:
     """Project a recent broker status result; never trust raw Agent output."""
     if target not in TARGETS:
         raise ValueError("Unsupported Amnezia target")
-    unavailable = {"source_status": "unavailable", "target": target, "observed_at": None,
+    unavailable: AmneziaStatus = {"source_status": "unavailable", "target": target, "observed_at": None,
                    "enrolled": False, "recovery_required": False, "owned_clients": []}
     if not job or job.get("state") != "succeeded" or job.get("exit_code") != 0:
         return unavailable

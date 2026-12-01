@@ -5,12 +5,16 @@
 from __future__ import annotations
 
 import re
+from ..context import HandlerContext
 from ...store import MaintenanceConflict
 from ...agent_maintenance import MaintenanceLeaseBusy
 
+from urllib.parse import SplitResult
 
-class ServerRoutes:
-    def _get_servers(self, url) -> bool:
+
+
+class ServerRoutes(HandlerContext):
+    def _get_servers(self, url: SplitResult) -> bool:
         if url.path == "/api/v1/servers":
             self._send(200, {"servers": self.app.store.servers(session_token=self._token())})
             return True
@@ -24,7 +28,7 @@ class ServerRoutes:
             return True
         return False
 
-    def _post_servers(self, path) -> bool:
+    def _post_servers(self, path: str) -> bool:
         if path == "/api/v1/servers":
             data = self._body()
             if data is None:
@@ -82,7 +86,7 @@ class ServerRoutes:
                 updated = self.app.store.set_remote_commands(server_id, commands_enabled, session_token=self._token())
                 if updated:
                     self.app.close_disabled_relays(server_id, commands_enabled=commands_enabled,
-                                                   terminal_enabled=self.app.store.server_terminal_enabled(server_id))
+                                                   terminal_enabled=bool(self.app.store.server_terminal_enabled(server_id)))
             if not updated:
                 self._error(404, "Server not found")
             else:
@@ -90,12 +94,12 @@ class ServerRoutes:
             return True
         return False
 
-    def _delete_maintenance(self, url) -> bool:
+    def _delete_maintenance(self, url: SplitResult) -> bool:
         path = url.path
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/maintenance/([^/]+)", path)
         if match:
             try:
-                result = self.app.store.cancel_maintenance(*match.groups(), session_token=self._token())
+                result = self.app.store.cancel_maintenance(match.group(1), match.group(2), session_token=self._token())
             except MaintenanceConflict as exc:
                 self._error(409, str(exc))
                 return True

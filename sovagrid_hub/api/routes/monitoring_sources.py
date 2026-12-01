@@ -2,16 +2,24 @@
 # Copyright (C) 2026 Jigokuraku01
 """Unrestricted-admin selection and validation of installed metrics sources."""
 
+from urllib.parse import SplitResult
+from typing import cast
+from ...monitoring_sources import MonitoringCatalog
+from ...monitoring_types import PublicMonitoringBinding, BindingPreview
+
 import re
 
+from ..context import HandlerContext
 from ...detailed_monitoring import DetailedMonitoringError, valid_server_id
 
 SOURCES = "/api/v1/monitoring/detailed/sources"
 BINDING = re.compile(r"/api/v1/servers/([^/]+)/metrics/detailed/source(/validate)?")
 
 
-class MonitoringSourceRoutes:
-    def _monitoring_source(self, url):
+
+
+class MonitoringSourceRoutes(HandlerContext):
+    def _monitoring_source(self, url: SplitResult) -> bool:
         listing = self.command == "GET" and url.path == SOURCES
         match = BINDING.fullmatch(url.path)
         if not listing:
@@ -39,7 +47,7 @@ class MonitoringSourceRoutes:
         if listing:
             self._send(200, {"sources": catalog.public_sources()})
             return True
-        server_id = match[1]
+        server_id = cast(re.Match[str], match)[1]
         if not valid_server_id(server_id):
             self._error(400, "Invalid server identifier")
             return True
@@ -52,7 +60,7 @@ class MonitoringSourceRoutes:
             self._send(200, result)
         return True
 
-    def _monitoring_binding(self, catalog, server_id, token):
+    def _monitoring_binding(self, catalog: MonitoringCatalog, server_id: str, token: str) -> PublicMonitoringBinding | BindingPreview | None:
         if self.command == "GET":
             binding = self.app.store.detailed_monitoring_binding(server_id, token)
             return catalog.describe_binding(server_id, binding)

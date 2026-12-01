@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import hashlib
 import re
+from typing import cast
 from urllib.parse import urlsplit
+from ..context import HandlerContext
 from ...store import IdempotencyConflict, JournalRateLimited
 from ...journal_actions import build_journal_command
 from ...process_actions import (
@@ -16,8 +18,9 @@ from ...process_actions import (
 from ...container_log_actions import build_command as build_container_log_command
 
 
-class DiagnosticRoutes:
-    def _post_diagnostics(self, path) -> bool:
+
+class DiagnosticRoutes(HandlerContext):
+    def _post_diagnostics(self, path: str) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/processes/snapshot", path)
         if match:
             if urlsplit(self.path).query:
@@ -94,6 +97,8 @@ class DiagnosticRoutes:
                 return True
             try:
                 command = build_journal_command(data)
+                # The journal command builder validated unit and line count.
+                data = cast(dict[str, object], data)
                 units = self.app.store.journal_units(match.group(1))
                 if units is None:
                     self._error(404, "Server not found")

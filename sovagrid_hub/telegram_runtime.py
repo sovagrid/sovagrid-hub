@@ -13,6 +13,10 @@ import threading
 import time
 import urllib.error
 from pathlib import Path
+from typing import TYPE_CHECKING, Callable, cast
+from .job_types import JobSnapshot
+if TYPE_CHECKING:
+    from .store import Store
 
 from .telegram import TelegramBot
 
@@ -33,7 +37,7 @@ class TelegramStorageError(RuntimeError):
 class TelegramActivationError(RuntimeError):
     """A safe-to-display BotFather verification failure."""
 
-    def __init__(self, message: str, status: int = 503):
+    def __init__(self, message: str, status: int = 503) -> None:
         super().__init__(message)
         self.status = status
 
@@ -142,8 +146,8 @@ def _remove_token(path: Path) -> None:
 
 
 class TelegramRuntime:
-    def __init__(self, store, db_path: str | Path, token_file: str | None = None,
-                 *, poll: bool = True, bot_factory=TelegramBot, verifier=None):
+    def __init__(self, store: Store, db_path: str | Path, token_file: str | None = None,
+                 *, poll: bool = True, bot_factory: Callable[[str, Store], TelegramBot] = TelegramBot, verifier: Callable[[str], str | None] | None = None) -> None:
         self.store = store
         self.managed_path = _managed_path(db_path)
         requested = Path(os.path.abspath(token_file)) if token_file else self.managed_path
@@ -152,7 +156,7 @@ class TelegramRuntime:
         self.poll = poll
         self.bot_factory = bot_factory
         self.verifier = verifier or self._verify_token
-        self._bot = None
+        self._bot: TelegramBot | None = None
         self._bot_username: str | None = None
         self._started = False
         self._load_error: str | None = None
@@ -193,7 +197,7 @@ class TelegramRuntime:
             response = TelegramBot(token, self.store)._call("getMe", {}, timeout=7)
             if not isinstance(response.get("result"), dict):
                 raise TelegramActivationError("Telegram did not confirm the BotFather token", 422)
-            username = response["result"].get("username")
+            username = cast(dict[str, object], response["result"]).get("username")
             return username if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]{5,32}", username) else None
         except urllib.error.HTTPError as exc:
             if exc.code in (400, 401, 404):
@@ -204,7 +208,7 @@ class TelegramRuntime:
         except Exception:
             raise TelegramActivationError("Telegram validation is unavailable") from None
 
-    def set_token(self, token: object, admin_session: str) -> dict:
+    def set_token(self, token: object, admin_session: str) -> dict[str, object]:
         token = validate_token(token)
         with self._lock:
             if self.mode != "managed":
@@ -227,7 +231,7 @@ class TelegramRuntime:
             self._load_error = None
         return self.status()
 
-    def remove_token(self, admin_session: str) -> dict:
+    def remove_token(self, admin_session: str) -> dict[str, object]:
         with self._lock:
             if self.mode != "managed":
                 raise TelegramModeError("Telegram token is managed externally")
@@ -242,7 +246,7 @@ class TelegramRuntime:
             self._load_error = None
         return self.status()
 
-    def status(self) -> dict:
+    def status(self) -> dict[str, object]:
         with self._lock:
             bot = self._bot
             last = getattr(bot, "last_success_at", None) if bot else None
@@ -262,12 +266,12 @@ class TelegramRuntime:
         result["pending_telegram_notices"] = self.store.telegram_notice_pending_count()
         return result
 
-    def enqueue(self, events: list[dict]) -> None:
+    def enqueue(self, events: list[dict[str, object]]) -> None:
         with self._lock:
             if self._bot:
                 self._bot.enqueue(events)
 
-    def enqueue_job_result(self, job: dict) -> None:
+    def enqueue_job_result(self, job: JobSnapshot) -> None:
         with self._lock:
             if self._bot:
                 self._bot.enqueue_job_result(job)

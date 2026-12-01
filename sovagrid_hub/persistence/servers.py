@@ -9,13 +9,15 @@ import hmac
 import json
 import secrets
 import time
+from ..server_types import ServerSummary
 import uuid
 
 from ..agent_management import terminal_access_policy
 from ..vpn_status import empty_vpn_status, project_vpn_status
+from .context import StoreContext
 
 
-class ServerStore:
+class ServerStore(StoreContext):
     """Server identities, Agent credentials and inventory projections.
 
     Composed by Store; uses its connection and authorization helpers.
@@ -57,7 +59,7 @@ class ServerStore:
             enabled = terminal_access_policy(row)["enabled"] if terminal else row["remote_commands_enabled"] == 1
             return enabled and self._user_allowed(db, row, server_id, "admin")
 
-    def create_server(self, name: str, now: int | None = None, *, session_token: str | None = None) -> dict:
+    def create_server(self, name: object, now: int | None = None, *, session_token: str | None = None) -> dict[str, object]:
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or not name.isprintable():
             raise ValueError("Server name must contain 1–80 printable characters")
         now = int(time.time()) if now is None else now
@@ -125,7 +127,7 @@ class ServerStore:
         return received_at
 
     def remote_vpn_inventory(self, server_id: str, *, session_token: str,
-                             now: int | None = None) -> dict:
+                             now: int | None = None) -> dict[str, object]:
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             self._require_server_session(db, session_token, server_id, "viewer")
@@ -144,7 +146,7 @@ class ServerStore:
         return {"server_id": server_id, "received_at": received_at,
                 "freshness": "ok" if fresh else "stale", "vpn": projection}
 
-    def servers(self, now: int | None = None, *, session_token=None, bot=None) -> list[dict]:
+    def servers(self, now: int | None = None, *, session_token: str | None = None, bot: tuple[int, int] | None = None) -> list[ServerSummary]:
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             db.execute("BEGIN")
@@ -156,7 +158,7 @@ class ServerStore:
                    WHERE cancelled_at IS NULL AND starts_at<=? AND ends_at>?""", (now, now))}
             rows = db.execute("""SELECT id,name,created_at,last_seen,remote_commands_enabled,terminal_enabled
                 FROM servers ORDER BY name,id""").fetchall()
-            result = []
+            result: list[ServerSummary] = []
             for row in rows:
                 if visible is not None and row["id"] not in visible:
                     continue

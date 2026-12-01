@@ -4,20 +4,23 @@
 
 from __future__ import annotations
 
+import sqlite3
+from typing import Mapping
 import json
 import re
 import time
 import uuid
+from .context import StoreContext
 
 
-class AuditStore:
+class AuditStore(StoreContext):
     """Audit records for authenticated administrative operations.
 
     Composed by Store; uses its connection and authorization helpers.
     Methods keep their write transactions local to the owning operation.
     """
 
-    def audit_terminal(self, action: str, server_id: str, terminal_id: str, *, session_token=None):
+    def audit_terminal(self, action: str, server_id: str, terminal_id: str, *, session_token: str | None = None) -> None:
         if action not in ("terminal_opened", "terminal_closed", "terminal_exited"):
             raise ValueError("Invalid terminal audit action")
         with self.connection() as db:
@@ -29,7 +32,7 @@ class AuditStore:
                 self._audit_account(db, identity, action, server_id, terminal_id)
 
     def audit_file(self, action: str, server_id: str, operation_id: str,
-                   kind: str, path_hash: str, outcome: str | None = None, *, session_token=None):
+                   kind: str, path_hash: str, outcome: str | None = None, *, session_token: str | None = None) -> None:
         if action not in ("file_requested", "file_completed"):
             raise ValueError("Invalid file audit action")
         details = {"operation_id": operation_id, "kind": kind, "path_hash": path_hash}
@@ -183,13 +186,13 @@ class AuditStore:
                                 details={} if recover else {"backup_id": target_id})
 
     @staticmethod
-    def _audit(db, actor: str, action: str, server_id: str | None = None,
-               subject_id: str | None = None, details: dict | None = None, now: int | None = None):
+    def _audit(db: sqlite3.Connection, actor: str, action: str, server_id: str | None = None,
+               subject_id: str | None = None, details: Mapping[str, object] | None = None, now: int | None = None) -> None:
         db.execute("INSERT INTO audit_events (at, actor, action, server_id, subject_id, details) VALUES (?, ?, ?, ?, ?, ?)",
                    (int(time.time()) if now is None else now, actor, action, server_id, subject_id,
                     json.dumps(details or {}, separators=(",", ":"))))
 
-    def audit_events(self, limit: int = 100, *, session_token=None) -> list[dict]:
+    def audit_events(self, limit: int = 100, *, session_token: str | None = None) -> list[dict[str, object]]:
         with self.connection() as db:
             identity = self._require_admin_session(db, session_token) if session_token is not None else None
             visible = self._visible_server_ids(db, identity=identity, role="admin")

@@ -12,6 +12,8 @@ import logging
 import os
 import re
 import signal
+from types import FrameType
+from typing import Sequence
 import threading
 import time
 from pathlib import Path
@@ -31,7 +33,7 @@ def _independent_terminal_writes() -> bool:
     return re.fullmatch(r"[0-9a-f]{64}", digest) is not None and guard == digest
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="SovaGrid Hub")
     parser.add_argument("--db", default="/var/lib/sovagrid-hub/hub.sqlite", help="SQLite database path")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -170,7 +172,7 @@ def main(argv=None):
     server = make_server(app, args.port, bind=args.bind)
     stop = threading.Event()
 
-    def sweep():
+    def sweep() -> None:
         last_prune = 0.0
         while not stop.wait(10):
             try:
@@ -186,7 +188,7 @@ def main(argv=None):
     sweeper = threading.Thread(target=sweep, daemon=True, name="sovagrid-offline-sweep")
     previous_sigterm = None
 
-    def terminate(_signum, _frame):
+    def terminate(_signum: int, _frame: FrameType | None) -> None:
         # Docker stops the Hub with SIGTERM. Unwind serve_forever on the main
         # thread so its existing cleanup runs before the container exits.
         raise SystemExit(0)

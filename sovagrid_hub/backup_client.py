@@ -96,7 +96,7 @@ HOST_PARTS = frozenset(("archive", "host_manifest", "images", "images_manifest",
 
 
 class BackupClientError(RuntimeError):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
 
@@ -108,7 +108,7 @@ def canonical_id(value: object) -> bool:
         return False
 
 
-def _unique(pairs):
+def _unique(pairs: list[tuple[str, object]]):
     value = {}
     for key, item in pairs:
         if key in value:
@@ -117,7 +117,7 @@ def _unique(pairs):
     return value
 
 
-def _backup(value: object, *, expected: str | None = None) -> dict:
+def _backup(value: object, *, expected: str | None = None) -> dict[str, object]:
     if (not isinstance(value, dict) or set(value) !=
             {"id", "created_at", "database_bytes", "telegram_token_included", "verified"} or
             not canonical_id(value["id"]) or
@@ -131,7 +131,7 @@ def _backup(value: object, *, expected: str | None = None) -> dict:
 
 
 def _restore(value: object, *, request_id: str | None = None,
-             target_id: str | None = None) -> dict:
+             target_id: str | None = None) -> dict[str, object]:
     if (not isinstance(value, dict) or set(value) != RESTORE_FIELDS or
             type(value["ok"]) is not bool or
             type(value["protocol"]) is not int or value["protocol"] != 1 or
@@ -155,12 +155,12 @@ def _restore(value: object, *, request_id: str | None = None,
 
 
 class BackupBrokerClient:
-    def __init__(self, socket_path: str = str(SOCKET_PATH)):
+    def __init__(self, socket_path: str = str(SOCKET_PATH)) -> None:
         self.socket_path = socket_path
 
-    def _request(self, payload: dict, *, restore_record: bool = False,
+    def _request(self, payload: dict[str, object], *, restore_record: bool = False,
                  timeout_seconds: int = 930,
-                 cancel_socket: socket.socket | None = None) -> dict:
+                 cancel_socket: socket.socket | None = None) -> dict[str, object]:
         raw = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
@@ -271,7 +271,7 @@ class BackupBrokerClient:
             raise BackupClientError(503, "Backup broker refused the request")
         return value
 
-    def list(self) -> dict:
+    def list(self) -> dict[str, object]:
         value = self._request({"action": "list"})
         ids = value.get("ids")
         if set(value) != {"ok", "ids"} or not isinstance(ids, list) or len(ids) > 1000 or any(
@@ -279,7 +279,7 @@ class BackupBrokerClient:
             raise BackupClientError(503, "Invalid backup broker reply")
         return {"ids": ids}
 
-    def verify(self, identity: str) -> dict:
+    def verify(self, identity: str) -> dict[str, object]:
         if not canonical_id(identity):
             raise BackupClientError(400, "Invalid backup ID")
         value = self._request({"action": "verify", "id": identity})
@@ -287,7 +287,7 @@ class BackupBrokerClient:
             raise BackupClientError(503, "Invalid backup broker reply")
         return _backup(value["backup"], expected=identity)
 
-    def create(self, request_key: str) -> tuple[dict, bool]:
+    def create(self, request_key: str) -> tuple[dict[str, object], bool]:
         if not canonical_id(request_key):
             raise BackupClientError(400, "Invalid idempotency key")
         value = self._request({"action": "create", "request_key": request_key})
@@ -295,7 +295,7 @@ class BackupBrokerClient:
             raise BackupClientError(503, "Invalid backup broker reply")
         return _backup(value["backup"]), value["created"]
 
-    def restore_list(self) -> dict:
+    def restore_list(self) -> dict[str, object]:
         value = self._request({"action": "restore_list"})
         records = value.get("restores")
         if (set(value) != {"ok", "protocol", "restores"} or value["ok"] is not True or
@@ -307,13 +307,13 @@ class BackupBrokerClient:
             raise BackupClientError(503, "Invalid restore broker reply")
         return {"restores": checked}
 
-    def restore_status(self, request_id: str) -> dict:
+    def restore_status(self, request_id: str) -> dict[str, object]:
         if not canonical_id(request_id):
             raise BackupClientError(400, "Invalid restore request ID")
         return _restore(self._request({"action": "restore_status", "request_id": request_id},
                                       restore_record=True), request_id=request_id)
 
-    def restore_apply(self, target_id: str, request_id: str) -> dict:
+    def restore_apply(self, target_id: str, request_id: str) -> dict[str, object]:
         if not canonical_id(target_id) or not canonical_id(request_id) or target_id == request_id:
             raise BackupClientError(400, "Invalid restore request")
         return _restore(self._request({"action": "restore_apply", "target_id": target_id,
@@ -321,7 +321,7 @@ class BackupBrokerClient:
                                       timeout_seconds=1800),
                         request_id=request_id, target_id=target_id)
 
-    def restore_recover(self, request_id: str) -> dict:
+    def restore_recover(self, request_id: str) -> dict[str, object]:
         if not canonical_id(request_id):
             raise BackupClientError(400, "Invalid restore request ID")
         return _restore(self._request({"action": "restore_recover", "request_id": request_id},
@@ -342,7 +342,7 @@ def _host_time(value: object) -> bool:
         return False
 
 
-def _host_archive(value: object, *, identity: str | None = None) -> dict:
+def _host_archive(value: object, *, identity: str | None = None) -> dict[str, object]:
     if (not isinstance(value, dict) or set(value) != {"id", "created_at", "layout", "bytes", "files"} or
             not _host_id(value["id"]) or (identity is not None and value["id"] != identity) or
             not _host_time(value["created_at"]) or value["layout"] not in ("full", "hub-only") or
@@ -352,7 +352,7 @@ def _host_archive(value: object, *, identity: str | None = None) -> dict:
     return value
 
 
-def _host_operation(value: object, *, identity: str | None = None) -> dict:
+def _host_operation(value: object, *, identity: str | None = None) -> dict[str, object]:
     keys = {"ok", "protocol", "request_id", "phase", "archive", "error", "created_at"}
     if (not isinstance(value, dict) or set(value) != keys or value["ok"] is not True or
             value["protocol"] != HOST_PROTOCOL or not _host_id(value["request_id"]) or
@@ -370,7 +370,7 @@ def _host_operation(value: object, *, identity: str | None = None) -> dict:
 
 
 def _host_receipt(value: object, *, archive_id: str | None = None,
-                  layout: str | None = None) -> dict:
+                  layout: str | None = None) -> dict[str, object]:
     keys = {"protocol", "host_archive_id", "host_archive_sha256",
             "source_manifest_sha256", "images_sha256", "images", "container_ids",
             "exported_configs", "rootfs_sha256", "active_units", "unit_hashes"}
@@ -423,7 +423,7 @@ def _host_receipt(value: object, *, archive_id: str | None = None,
     return value
 
 
-def _host_portable_operation(value: object, *, identity: str | None = None) -> dict:
+def _host_portable_operation(value: object, *, identity: str | None = None) -> dict[str, object]:
     if not isinstance(value, dict) or "image_receipt" not in value:
         raise BackupClientError(503, "Invalid portable backup broker reply")
     operation = _host_operation({key: item for key, item in value.items()
@@ -440,7 +440,7 @@ def _host_portable_operation(value: object, *, identity: str | None = None) -> d
 class HostPortableStream:
     """One exact artifact body from the root broker, with bounded reads."""
 
-    def __init__(self, connection: socket.socket, reader, size: int, sha256: str):
+    def __init__(self, connection: socket.socket, reader, size: int, sha256: str) -> None:
         self.connection, self.reader = connection, reader
         self.size, self.sha256, self.remaining = size, sha256, size
 
@@ -465,14 +465,14 @@ class HostPortableStream:
     def __enter__(self):
         return self
 
-    def __exit__(self, *_args):
+    def __exit__(self, *_args) -> None:
         self.close()
 
 
 class HostBackupBrokerClient(BackupBrokerClient):
     """Restricted host backup metadata and one-artifact stream protocol."""
 
-    def portable_capabilities(self) -> dict:
+    def portable_capabilities(self) -> dict[str, object]:
         value = self._request({"action": "host_portable_capabilities"}, timeout_seconds=15)
         if (set(value) != {"ok", "supported", "download"} or value["ok"] is not True or
                 type(value["supported"]) is not bool or
@@ -481,7 +481,7 @@ class HostBackupBrokerClient(BackupBrokerClient):
             raise BackupClientError(503, "Invalid portable backup broker reply")
         return {"supported": value["supported"], "download": value["download"]}
 
-    def plan(self) -> dict:
+    def plan(self) -> dict[str, object]:
         value = self._request({"action": "host_plan"}, timeout_seconds=180)
         plan = value.get("plan")
         digest = value.get("manifest_sha256")
@@ -503,7 +503,7 @@ class HostBackupBrokerClient(BackupBrokerClient):
             raise BackupClientError(503, "Invalid host backup broker reply")
         return {"plan": plan, "manifest_sha256": digest}
 
-    def archives(self) -> dict:
+    def archives(self) -> dict[str, object]:
         value = self._request({"action": "host_archives"}, timeout_seconds=90)
         archives = value.get("archives")
         if set(value) != {"ok", "archives"} or not isinstance(archives, list) or len(archives) > 100:
@@ -513,7 +513,7 @@ class HostBackupBrokerClient(BackupBrokerClient):
             raise BackupClientError(503, "Invalid host backup broker reply")
         return {"archives": checked}
 
-    def verify_archive(self, identity: str) -> dict:
+    def verify_archive(self, identity: str) -> dict[str, object]:
         if not _host_id(identity):
             raise BackupClientError(400, "Invalid host archive ID")
         value = self._request({"action": "host_verify", "id": identity}, timeout_seconds=450)
@@ -521,7 +521,7 @@ class HostBackupBrokerClient(BackupBrokerClient):
             raise BackupClientError(503, "Invalid host backup broker reply")
         return {"archive": _host_archive(value["archive"], identity=identity), "verified": True}
 
-    def operations(self) -> dict:
+    def operations(self) -> dict[str, object]:
         value = self._request({"action": "host_operations"}, timeout_seconds=90)
         records = value.get("operations")
         if set(value) != {"ok", "protocol", "operations"} or value["protocol"] != HOST_PROTOCOL or (
@@ -532,13 +532,13 @@ class HostBackupBrokerClient(BackupBrokerClient):
             raise BackupClientError(503, "Invalid host backup broker reply")
         return {"operations": checked}
 
-    def operation_status(self, request_id: str) -> dict:
+    def operation_status(self, request_id: str) -> dict[str, object]:
         if not _host_id(request_id):
             raise BackupClientError(400, "Invalid host backup request ID")
         return _host_operation(self._request({"action": "host_status", "request_id": request_id},
                                              timeout_seconds=90), identity=request_id)
 
-    def start(self, request_id: str, expected_manifest_sha256: str) -> dict:
+    def start(self, request_id: str, expected_manifest_sha256: str) -> dict[str, object]:
         if not _host_id(request_id) or not isinstance(expected_manifest_sha256, str) or (
                 HOST_SHA.fullmatch(expected_manifest_sha256) is None):
             raise BackupClientError(400, "Invalid host backup request")
@@ -546,7 +546,7 @@ class HostBackupBrokerClient(BackupBrokerClient):
                                              "expected_manifest_sha256": expected_manifest_sha256},
                                             timeout_seconds=180), identity=request_id)
 
-    def start_portable(self, request_id: str, expected_manifest_sha256: str) -> dict:
+    def start_portable(self, request_id: str, expected_manifest_sha256: str) -> dict[str, object]:
         if not _host_id(request_id) or not isinstance(expected_manifest_sha256, str) or (
                 HOST_SHA.fullmatch(expected_manifest_sha256) is None):
             raise BackupClientError(400, "Invalid portable backup request")
@@ -555,7 +555,7 @@ class HostBackupBrokerClient(BackupBrokerClient):
                                              "expected_manifest_sha256": expected_manifest_sha256},
                                             timeout_seconds=180), identity=request_id)
 
-    def portable_status(self, request_id: str) -> dict:
+    def portable_status(self, request_id: str) -> dict[str, object]:
         if not _host_id(request_id):
             raise BackupClientError(400, "Invalid portable backup request ID")
         return _host_portable_operation(self._request({"action": "host_portable_status",
@@ -563,7 +563,7 @@ class HostBackupBrokerClient(BackupBrokerClient):
                                                      timeout_seconds=90), identity=request_id)
 
     def verify_portable(self, request_id: str, *,
-                        cancel_socket: socket.socket | None = None) -> dict:
+                        cancel_socket: socket.socket | None = None) -> dict[str, object]:
         if not _host_id(request_id):
             raise BackupClientError(400, "Invalid portable backup request ID")
         value = self._request({"action": "host_portable_verify", "request_id": request_id},
@@ -664,7 +664,7 @@ class HostBackupBrokerClient(BackupBrokerClient):
                     reader.close()
                 connection.close()
 
-    def recover(self, request_id: str) -> dict:
+    def recover(self, request_id: str) -> dict[str, object]:
         if not _host_id(request_id):
             raise BackupClientError(400, "Invalid host backup request ID")
         return _host_operation(self._request({"action": "host_recover", "request_id": request_id},
@@ -674,7 +674,7 @@ class HostBackupBrokerClient(BackupBrokerClient):
 class ReleaseFeedBrokerClient(BackupBrokerClient):
     """Restricted status and opt-in control through the existing root socket."""
 
-    def _feed_request(self, payload: dict, *, timeout_seconds: int) -> dict:
+    def _feed_request(self, payload: dict[str, object], *, timeout_seconds: int) -> dict[str, object]:
         try:
             return self._request(payload, timeout_seconds=timeout_seconds)
         except BackupClientError as exc:
@@ -684,21 +684,21 @@ class ReleaseFeedBrokerClient(BackupBrokerClient):
             raise
 
     @staticmethod
-    def _status(value: dict) -> dict:
+    def _status(value: dict[str, object]) -> dict[str, object]:
         if set(value) != {"ok", "status"} or value["ok"] is not True or not _feed_status_shape(value["status"]):
             raise BackupClientError(503, "FEED_UNAVAILABLE")
         return value["status"]
 
-    def status(self) -> dict:
+    def status(self) -> dict[str, object]:
         return self._status(self._feed_request({"action": "feed_status"}, timeout_seconds=75))
 
-    def enable(self, expected_state: str) -> dict:
+    def enable(self, expected_state: str) -> dict[str, object]:
         if not isinstance(expected_state, str) or FEED_SHA.fullmatch(expected_state) is None:
             raise BackupClientError(400, "INVALID_REQUEST")
         return self._status(self._feed_request({"action": "feed_enable", "expected_state": expected_state},
                                                timeout_seconds=115))
 
-    def disable(self, expected_state: str) -> dict:
+    def disable(self, expected_state: str) -> dict[str, object]:
         if not isinstance(expected_state, str) or FEED_SHA.fullmatch(expected_state) is None:
             raise BackupClientError(400, "INVALID_REQUEST")
         return self._status(self._feed_request({"action": "feed_disable", "expected_state": expected_state},
@@ -708,7 +708,7 @@ class ReleaseFeedBrokerClient(BackupBrokerClient):
 class ExternalAgentUpdateBrokerClient(BackupBrokerClient):
     """Exact-digest, metadata-only external Agent updater over the root socket."""
 
-    def _external(self, action: str, **digests: str) -> dict:
+    def _external(self, action: str, **digests: str) -> dict[str, object]:
         if not all(valid_external_sha(value) for value in digests.values()):
             raise BackupClientError(400, "INVALID_REQUEST")
         try:
@@ -734,19 +734,19 @@ class ExternalAgentUpdateBrokerClient(BackupBrokerClient):
             raise BackupClientError(503, "EXTERNAL_UNAVAILABLE")
         return result
 
-    def status(self) -> dict:
+    def status(self) -> dict[str, object]:
         return self._external("status")
 
-    def preview(self, archive_sha256: str, current_hub_manifest_sha256: str) -> dict:
+    def preview(self, archive_sha256: str, current_hub_manifest_sha256: str) -> dict[str, object]:
         return self._external("preview", archive_sha256=archive_sha256,
                               current_hub_manifest_sha256=current_hub_manifest_sha256)
 
-    def preflight(self, archive_sha256: str, current_hub_manifest_sha256: str) -> dict:
+    def preflight(self, archive_sha256: str, current_hub_manifest_sha256: str) -> dict[str, object]:
         return self._external("preflight", archive_sha256=archive_sha256,
                               current_hub_manifest_sha256=current_hub_manifest_sha256)
 
     @staticmethod
-    def _operation(value: dict, request_id: str) -> dict:
+    def _operation(value: dict[str, object], request_id: str) -> dict[str, object]:
         operation = value.get("operation")
         if (set(value) != {"ok", "operation"} or value["ok"] is not True or
                 not valid_external_operation(operation, request_id=request_id)):
@@ -755,7 +755,7 @@ class ExternalAgentUpdateBrokerClient(BackupBrokerClient):
 
     def apply(self, request_id: str, archive_sha256: str,
               current_hub_manifest_sha256: str, external_agent_manifest_sha256: str,
-              review_sha256: str) -> dict:
+              review_sha256: str) -> dict[str, object]:
         if not external_operation_id(request_id) or not all(valid_external_sha(value) for value in (
                 archive_sha256, current_hub_manifest_sha256,
                 external_agent_manifest_sha256, review_sha256)):
@@ -773,14 +773,14 @@ class ExternalAgentUpdateBrokerClient(BackupBrokerClient):
             raise
         return self._operation(value, request_id)
 
-    def operation_status(self, request_id: str) -> dict:
+    def operation_status(self, request_id: str) -> dict[str, object]:
         if not external_operation_id(request_id):
             raise BackupClientError(400, "INVALID_REQUEST")
         value = self._request({"action": "external_operation_status", "request_id": request_id},
                               timeout_seconds=30)
         return self._operation(value, request_id)
 
-    def operations(self) -> dict:
+    def operations(self) -> dict[str, object]:
         value = self._request({"action": "external_operation_list"}, timeout_seconds=30)
         operations = value.get("operations")
         if (set(value) != {"ok", "operations"} or value["ok"] is not True or

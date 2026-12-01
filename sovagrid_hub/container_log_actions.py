@@ -38,7 +38,7 @@ def parse_command(command: str) -> tuple[str, str, int]:
     data = {"engine": parts[2], "id": parts[3], "lines": int(parts[4])}
     if build_command(data) != command:
         raise ValueError("Invalid container log command")
-    return data["engine"], data["id"], data["lines"]
+    return parts[2], parts[3], int(parts[4])
 
 
 def safe_output(output: object) -> bool:

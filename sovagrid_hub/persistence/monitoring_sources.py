@@ -2,10 +2,14 @@
 # Copyright (C) 2026 Jigokuraku01
 """Revisioned, unique bindings to an installation-trusted metrics source."""
 
+import sqlite3
+from typing import cast
 from ..detailed_monitoring import DetailedMonitoringError
+from ..monitoring_types import MonitoringBinding
+from .context import StoreContext
 
 
-def migrate_monitoring_sources(db):
+def migrate_monitoring_sources(db: sqlite3.Connection) -> None:
     db.execute("""CREATE TABLE IF NOT EXISTS detailed_monitoring_bindings(
         server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
         revision INTEGER NOT NULL,
@@ -15,25 +19,26 @@ def migrate_monitoring_sources(db):
         UNIQUE(source_id,target))""")
 
 
-class MonitoringSourcesStore:
+class MonitoringSourcesStore(StoreContext):
     @staticmethod
-    def _monitoring_binding_row(db, server_id):
+    def _monitoring_binding_row(db: sqlite3.Connection, server_id: str) -> MonitoringBinding:
         if db.execute("SELECT 1 FROM servers WHERE id=?", (server_id,)).fetchone() is None:
             raise DetailedMonitoringError(404, "Server not found")
         row = db.execute("""SELECT revision,source_id,target,source_fingerprint
             FROM detailed_monitoring_bindings WHERE server_id=?""", (server_id,)).fetchone()
-        return (dict(row) if row else
+        return (cast(MonitoringBinding, dict(row)) if row else
                 {"revision": 0, "source_id": None, "target": None, "source_fingerprint": None})
 
-    def detailed_monitoring_binding(self, server_id, session_token=None):
+    def detailed_monitoring_binding(self, server_id: str, session_token: str | None=None) -> MonitoringBinding:
         with self.connection() as db:
             db.execute("BEGIN")
             if session_token is not None:
                 self._require_unrestricted_admin(db, session_token)
             return self._monitoring_binding_row(db, server_id)
 
-    def save_detailed_monitoring_binding(self, server_id, revision, source_id, target,
-                                         source_fingerprint, *, session_token):
+    def save_detailed_monitoring_binding(self, server_id: str, revision: int, source_id: str | None,
+                                         target: str | None, source_fingerprint: str | None, *,
+                                         session_token: str) -> MonitoringBinding:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             actor = self._require_unrestricted_admin(db, session_token)

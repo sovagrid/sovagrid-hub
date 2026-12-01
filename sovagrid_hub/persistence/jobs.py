@@ -4,12 +4,16 @@
 
 from __future__ import annotations
 
+import sqlite3
 import hashlib
 import hmac
 import json
 import secrets
 import time
 import uuid
+from typing import cast
+from ..telemetry_types import ContainerDetails
+from ..job_types import JobSnapshot
 
 from ..amnezia_actions import is_amnezia_command
 from ..container_actions import (
@@ -38,24 +42,25 @@ from .errors import (
     JournalRateLimited,
     ServiceControlUnavailable,
 )
+from .context import StoreContext
 
 
-class JobStore:
+class JobStore(StoreContext):
     """Authorized command queues and transient job output.
 
     Composed by Store; uses its connection and authorization helpers.
     Methods keep their write transactions local to the owning operation.
     """
 
-    def _prune_journal_outputs(self):
+    def _prune_journal_outputs(self) -> None:
         now = time.monotonic()
-        self._journal_outputs = {key: value for key, value in self._journal_outputs.items()
+        self._journal_outputs: dict[str, tuple[float, str]] = {key: value for key, value in self._journal_outputs.items()
                                  if value[0] > now}
         while len(self._journal_outputs) > JOURNAL_OUTPUT_LIMIT:
             oldest = min(self._journal_outputs, key=lambda key: self._journal_outputs[key][0])
             self._journal_outputs.pop(oldest, None)
 
-    def prune_journal_outputs(self):
+    def prune_journal_outputs(self) -> None:
         """Run from Hub's ten-second maintenance sweep, including when idle."""
         with self._journal_lock:
             self._prune_journal_outputs()
@@ -75,7 +80,7 @@ class JobStore:
             return json.loads(row["details_json"]).get("journal_units", []) if row else []
 
     def latest_amnezia_control_job(self, server_id: str, target: str = "awg2",
-                                   *, session_token=None) -> dict | None:
+                                   *, session_token: str | None = None) -> JobSnapshot | None:
         """Return the latest exact status probe, never a generic command result."""
         command_hash = control_evidence.amnezia_status_hash(target)
         with self.connection() as db:
@@ -83,19 +88,19 @@ class JobStore:
             return control_evidence.latest_amnezia_status(db, server_id, command_hash)
 
     def latest_service_control_job(self, server_id: str, unit: str,
-                                   *, session_token=None) -> dict | None:
+                                   *, session_token: str | None = None) -> JobSnapshot | None:
         """Return a status only if no later or uncertain mutation can stale it."""
         with self.connection() as db:
             self._require_server_session(db, session_token, server_id, "viewer")
             return control_evidence.ready_service_status(db, server_id, unit, int(time.time()))
 
     def latest_container_control_job(self, server_id: str, ident: str,
-                                     *, session_token=None) -> dict | None:
+                                     *, session_token: str | None = None) -> JobSnapshot | None:
         with self.connection() as db:
             self._require_server_session(db, session_token, server_id, "viewer")
             return control_evidence.ready_container_status(db, server_id, ident, int(time.time()))
 
-    def _fresh_container_inventory(self, db, server_id: str, ident: str, now: int) -> dict:
+    def _fresh_container_inventory(self, db: sqlite3.Connection, server_id: str, ident: str, now: int) -> ContainerDetails:
         server = db.execute("SELECT last_seen FROM servers WHERE id=?", (server_id,)).fetchone()
         if server is None:
             raise KeyError("Server not found")
@@ -151,13 +156,13 @@ class JobStore:
     def queue_web_job(self, server_id: str, session_token: str, command: str,
                       idempotency_key: str | None = None, now: int | None = None,
                       require_amnezia_ready: str | None = None, *, audit_action: str = "command_queued",
-                      audit_details: dict | None = None,
+                      audit_details: dict[str, object] | None = None,
                       require_service_ready: str | None = None,
                       require_container_ready: str | None = None,
                       allow_service_marker: bool = False,
                       allow_vpn_marker: bool = False,
                       allow_amnezia_marker: bool = False,
-                      allow_container_action_marker: bool = False) -> tuple[dict, bool]:
+                      allow_container_action_marker: bool = False) -> tuple[dict[str, object], bool]:
         """Queue once per admin session and optional client-generated request key."""
         if audit_action not in ("command_queued", "journal_requested", "process_inventory_requested",
                                 "container_logs_requested"):
@@ -288,7 +293,7 @@ class JobStore:
                                  **(audit_details or {})}, now=now)
         return ({"id": job_id, "server_id": server_id, "source": "web", "state": "queued", "created_at": now}, True)
 
-    def confirm_command(self, code: str, actor_user_id: int, chat_id: int, now: int | None = None) -> dict | None:
+    def confirm_command(self, code: str, actor_user_id: int, chat_id: int, now: int | None = None) -> JobSnapshot | None:
         now = int(time.time()) if now is None else now
         if not code or len(code) > 100:
             return None
@@ -318,7 +323,7 @@ class JobStore:
             return {"id": job_id, "server_id": row["server_id"], "state": "queued"}
 
     def lease_job(self, server_id: str, now: int | None = None,
-                  *, agent_token: str | None = None) -> dict | None:
+                  *, agent_token: str | None = None) -> JobSnapshot | None:
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -378,12 +383,12 @@ class JobStore:
                 return None
             db.execute("UPDATE jobs SET state='delivered', command='', delivered_at=? WHERE id=?", (now, job["id"]))
             self._audit(db, f"agent:{server_id}", "command_delivered", server_id, job["id"], now=now)
-            return {"id": job["id"], "command": job["command"],
+            return cast(JobSnapshot, {"id": job["id"], "command": job["command"],
                     "timeout_seconds": (135 if is_amnezia_command(job["command"]) else
                                         105 if is_vpn_command(job["command"]) else
                                         60 if is_service_command(job["command"]) else
                                         40 if is_container_action_command(job["command"]) else 15),
-                    "output_limit_bytes": 8192}
+                    "output_limit_bytes": 8192})
 
     def cancel_undisclosed_job(self, server_id: str, job_id: str, now: int | None = None) -> None:
         """Record a revoked lease that was withheld from the HTTP response."""
@@ -396,8 +401,8 @@ class JobStore:
                 self._audit(db, "system", "command_cancelled", server_id, job_id,
                             details={"reason": "agent_token_rotated_before_disclosure"}, now=now)
 
-    def finish_job(self, server_id: str, job_id: str, state: str, exit_code: int | None,
-                   output: str, now: int | None = None) -> dict | None:
+    def finish_job(self, server_id: str, job_id: str, state: object, exit_code: object,
+                   output: object, now: int | None = None) -> JobSnapshot | None:
         if state not in ("succeeded", "failed", "timed_out", "output_limited"):
             raise ValueError("Invalid job state")
         if not isinstance(output, str) or len(output.encode("utf-8")) > 8192:
@@ -444,7 +449,7 @@ class JobStore:
                         try:
                             if target is None or target["engine"] != "docker":
                                 raise ValueError("Missing container job provenance")
-                            public = container_action_result(output, action, target["container_id"])
+                            public = container_action_result(output, cast(str, action), target["container_id"])
                             expected = ("succeeded", 0) if public["result"] == "ok" else (
                                 ("timed_out", None) if public["result"] == "uncertain" else
                                 ("failed", None))
@@ -475,9 +480,9 @@ class JobStore:
                 self._prune_journal_outputs()
                 self._journal_outputs[job_id] = (time.monotonic() + JOURNAL_OUTPUT_TTL_SECONDS, output)
                 self._prune_journal_outputs()
-            return result
+            return cast(JobSnapshot, result)
 
-    def jobs(self, limit: int = 100, *, session_token=None) -> list[dict]:
+    def jobs(self, limit: int = 100, *, session_token: str | None = None) -> list[dict[str, object]]:
         with self.connection() as db:
             identity = self._require_admin_session(db, session_token) if session_token is not None else None
             visible = self._visible_server_ids(db, identity=identity, role="admin")
@@ -496,7 +501,7 @@ class JobStore:
             summaries.append(summary)
         return summaries
 
-    def job(self, job_id: str, session_token: str | None = None) -> dict | None:
+    def job(self, job_id: str, session_token: str | None = None) -> JobSnapshot | None:
         with self._journal_lock:
             with self.connection() as db:
                 row = db.execute("SELECT j.id, j.server_id, s.name AS server_name, j.actor_user_id, j.chat_id, j.source, j.session_token_hash, j.state, j.created_at, j.delivered_at, j.completed_at, j.exit_code, j.output FROM jobs j JOIN servers s ON s.id=j.server_id WHERE j.id=?", (job_id,)).fetchone()
@@ -520,12 +525,12 @@ class JobStore:
                     "succeeded", "failed", "timed_out", "output_limited")
                 result["output"] = cached[1] if cached is not None else ""
             result.pop("session_token_hash", None)
-            return result
+            return cast(JobSnapshot, result)
 
-    def job_for_bot(self, job_id: str, actor_user_id: int, chat_id: int) -> dict | None:
+    def job_for_bot(self, job_id: str, actor_user_id: int, chat_id: int) -> JobSnapshot | None:
         with self.connection() as db:
             row = db.execute("SELECT id, server_id, state, created_at, completed_at, exit_code, output FROM jobs WHERE id=? AND actor_user_id=? AND chat_id=?",
                              (job_id, actor_user_id, chat_id)).fetchone()
             if row is not None and not self._bot_allowed(db, actor_user_id, chat_id, row["server_id"], "admin"):
                 return None
-        return dict(row) if row else None
+        return cast(JobSnapshot, dict(row)) if row else None

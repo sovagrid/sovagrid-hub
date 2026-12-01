@@ -6,6 +6,24 @@ from __future__ import annotations
 
 import json
 import re
+from typing import TypedDict, cast
+
+from .job_types import JobSnapshot
+
+
+class ContainerResult(TypedDict):
+    action: str
+    id: str
+    result: str
+    state: str | None
+
+
+class ContainerControlStatus(TypedDict):
+    source_status: str
+    engine: str
+    id: str
+    observed_at: int | None
+    state: str | None
 
 
 MARKER = "/usr/local/bin/sovagrid-container-action-ctl"
@@ -51,8 +69,8 @@ def is_container_action_command(command: object) -> bool:
         return False
 
 
-def _unique(pairs):
-    result = {}
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
             raise ValueError("Duplicate container action result field")
@@ -60,7 +78,7 @@ def _unique(pairs):
     return result
 
 
-def result(output: object, action: str, ident: str) -> dict:
+def result(output: object, action: str, ident: str) -> ContainerResult:
     if not isinstance(output, str) or len(output.encode("utf-8")) > 512:
         raise ValueError("Invalid container action result")
     try:
@@ -78,14 +96,14 @@ def result(output: object, action: str, ident: str) -> dict:
     if value["result"] == "ok" and ((action == "stop" and value["state"] != "exited") or
                                       (action in ("start", "restart") and value["state"] != "running")):
         raise ValueError("Container action result contradicts the requested action")
-    return {key: value[key] for key in ("action", "id", "result", "state")}
+    return cast(ContainerResult, {key: value[key] for key in ("action", "id", "result", "state")})
 
 
-def control_status(job: dict | None, now: int, ident: str) -> dict:
+def control_status(job: JobSnapshot | None, now: int, ident: str) -> ContainerControlStatus:
     """Only a fresh exact status job can prove a usable preflight."""
     if not isinstance(ident, str) or IDENT.fullmatch(ident) is None:
         raise ValueError("Invalid container ID")
-    unavailable = {"source_status": "unavailable", "engine": "docker", "id": ident,
+    unavailable: ContainerControlStatus = {"source_status": "unavailable", "engine": "docker", "id": ident,
                    "observed_at": None, "state": None}
     if not job or job.get("state") != "succeeded" or job.get("exit_code") != 0:
         return unavailable

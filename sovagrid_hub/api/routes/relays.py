@@ -7,13 +7,19 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from urllib.parse import parse_qs
+from typing import cast
+from ...files import FileRequest
+from urllib.parse import parse_qs, SplitResult
+from ..context import HandlerContext
 from ...terminal import TerminalError, dimension
 from ...files import FileRelayError, MAX_FILE_BODY, path_digest
 
 
-class RelayRoutes:
-    def _get_agent_relays(self, url) -> bool:
+
+class RelayRoutes(HandlerContext):
+    _body_auth: tuple[str, str | None] | None
+
+    def _get_agent_relays(self, url: SplitResult) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/terminal/next", url.path)
         if match:
             server_id = match.group(1)
@@ -110,7 +116,7 @@ class RelayRoutes:
             return True
         return False
 
-    def _get_user_relays(self, url) -> bool:
+    def _get_user_relays(self, url: SplitResult) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/files/operations/([^/]+)", url.path)
         if match:
             server_id, operation_id = match.groups()
@@ -156,7 +162,8 @@ class RelayRoutes:
             return True
         return False
 
-    def _post_agent_relays(self, path) -> bool:
+    def _post_agent_relays(self, path: str) -> bool:
+        result: object
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/terminal/sessions/([^/]+)/(ready|output|exit)", path)
         if match:
             server_id, session_id, action = match.groups()
@@ -220,13 +227,14 @@ class RelayRoutes:
             except FileRelayError as exc:
                 self._error(exc.status, str(exc))
                 return True
+            data = cast(dict[str, str], data)
             self.app.store.audit_file("file_completed", server_id, operation_id, kind, digest,
                                       data["state"] if data["state"] == "succeeded" else data["code"])
             self._send(200, {"operation": result})
             return True
         return False
 
-    def _post_user_relays(self, path) -> bool:
+    def _post_user_relays(self, path: str) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/files/operations", path)
         if match:
             server_id = match.group(1)
@@ -260,6 +268,7 @@ class RelayRoutes:
                 self._error(403, "Remote commands are disabled")
                 return True
             if created:
+                data = cast(FileRequest, data)
                 self.app.store.audit_file("file_requested", server_id, operation["id"],
                                           data["action"], path_digest(data), session_token=self._token())
             self._send(201 if created else 200, {"operation": operation})
@@ -341,7 +350,7 @@ class RelayRoutes:
             return True
         return False
 
-    def _delete_files(self, url) -> bool:
+    def _delete_files(self, url: SplitResult) -> bool:
         path = url.path
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/files/operations/([^/]+)", path)
         if match:
@@ -360,7 +369,7 @@ class RelayRoutes:
             return True
         return False
 
-    def _delete_terminal(self, url) -> bool:
+    def _delete_terminal(self, url: SplitResult) -> bool:
         path = url.path
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/terminal/sessions/([^/]+)", path)
         if match:
@@ -379,7 +388,7 @@ class RelayRoutes:
         return hashlib.sha256(self._token().encode()).hexdigest()
 
     @staticmethod
-    def _terminal_after(url) -> int:
+    def _terminal_after(url: SplitResult) -> int:
         args = parse_qs(url.query, keep_blank_values=True)
         value = args.get("after", ["0"])
         if set(args) - {"after"} or len(value) != 1 or not value[0].isascii() or not value[0].isdecimal():

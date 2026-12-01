@@ -10,10 +10,16 @@ import json
 import os
 import re
 import stat
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 from .detailed_monitoring import (DetailedMonitoringError, MetricWindow,
-                                  PrometheusSource, SOURCE_LABEL, unique_json_object)
+                                  MetricSeries, PrometheusSource, SOURCE_LABEL, unique_json_object)
 from .managed_monitoring import MANAGED_ORIGIN, MANAGED_SOURCE_ID
+from .monitoring_types import BindingPreview, MonitoringBinding, PublicMonitoringBinding, SourceDescriptor
+
+if TYPE_CHECKING:
+    from .store import Store
 
 
 SOURCE_ID = re.compile(r"[a-z][a-z0-9-]{0,39}")
@@ -30,7 +36,7 @@ class MetricsSource:
     fingerprint: str
 
     @classmethod
-    def from_config(cls, value):
+    def from_config(cls, value: object) -> MetricsSource:
         required = {"id", "mode", "name", "origin"}
         if (not isinstance(value, dict) or not required <= value.keys()
                 or value.keys() - (required | {"bearer_token"})):
@@ -47,14 +53,14 @@ class MetricsSource:
             (source_id, mode, source.origin_identity), separators=(",", ":")).encode()).hexdigest()
         return cls(source_id, mode, name, source, fingerprint)
 
-    def public(self):
+    def public(self) -> SourceDescriptor:
         return {"id": self.id, "mode": self.mode, "name": self.name}
 
 
 class MonitoringCatalog:
     """Reads installed sources and manages bindings without accepting new origins."""
 
-    def __init__(self, store, value):
+    def __init__(self, store: Store, value: object) -> None:
         if (not isinstance(value, dict) or set(value) != {"format", "sources"}
                 or type(value["format"]) is not int or value["format"] != 1
                 or not isinstance(value["sources"], list) or len(value["sources"]) > MAX_SOURCES):
@@ -70,21 +76,22 @@ class MonitoringCatalog:
             raise ValueError("Duplicate monitoring source")
         self._store = store
 
-    def _active_sources(self):
+    def _active_sources(self) -> dict[str, MetricsSource]:
         if not self._store.managed_monitoring_status()["enabled"]:
             return self._sources
         existing = {key: source for key, source in self._sources.items()
                     if source.mode == "existing" and source.reader.origin_identity != self._managed.reader.origin_identity}
         return {self._managed.id: self._managed, **existing}
 
-    def public_sources(self):
+    def public_sources(self) -> list[SourceDescriptor]:
         return [source.public() for source in self._active_sources().values()]
 
-    def _matching_source(self, binding):
-        source = self._active_sources().get(binding["source_id"])
+    def _matching_source(self, binding: MonitoringBinding) -> MetricsSource | None:
+        source_id = binding["source_id"]
+        source = self._active_sources().get(source_id) if source_id is not None else None
         return source if source is not None and source.fingerprint == binding["source_fingerprint"] else None
 
-    def describe_binding(self, server_id, binding):
+    def describe_binding(self, server_id: str, binding: MonitoringBinding) -> PublicMonitoringBinding:
         if binding["source_id"] is None:
             state = "unbound"
         else:
@@ -92,7 +99,7 @@ class MonitoringCatalog:
         return {"server_id": server_id, "revision": binding["revision"], "source_id": binding["source_id"],
                 "target": binding["target"], "state": state}
 
-    def _validate(self, server_id, source_id, target):
+    def _validate(self, server_id: str, source_id: object, target: object) -> tuple[MetricsSource, str, list[str]]:
         if not isinstance(source_id, str) or not SOURCE_ID.fullmatch(source_id):
             raise DetailedMonitoringError(400, "Invalid monitoring source identifier")
         source = self._active_sources().get(source_id)
@@ -113,11 +120,12 @@ class MonitoringCatalog:
             raise DetailedMonitoringError(422, "No recent metrics match this target")
         return source, target, available
 
-    def preview(self, server_id, source_id, target):
+    def preview(self, server_id: str, source_id: object, target: object) -> BindingPreview:
         source, target, available = self._validate(server_id, source_id, target)
         return {"source_id": source.id, "target": target, "available_metrics": available}
 
-    def save(self, server_id, revision, source_id, target, token):
+    def save(self, server_id: str, revision: object, source_id: object, target: object,
+              token: str) -> PublicMonitoringBinding:
         if type(revision) is not int or not 0 <= revision <= 2**63 - 2:
             raise DetailedMonitoringError(400, "Invalid monitoring binding revision")
         current = self._store.detailed_monitoring_binding(server_id, token)
@@ -130,23 +138,24 @@ class MonitoringCatalog:
         else:
             source, target, _ = self._validate(server_id, source_id, target)
             fingerprint = source.fingerprint
+            source_id = source.id
         binding = self._store.save_detailed_monitoring_binding(
             server_id, revision, source_id, target, fingerprint, session_token=token)
         return self.describe_binding(server_id, binding)
 
-    def read(self, server_id, window):
+    def read(self, server_id: str, window: MetricWindow) -> MetricSeries:
         binding = self._store.detailed_monitoring_binding(server_id)
         source = self._matching_source(binding)
         if source is None:
             raise DetailedMonitoringError(503, "Detailed monitoring is not configured for this server")
-        data = source.reader.read_target(binding["target"], window)
+        data = source.reader.read_target(cast(str, binding["target"]), window)
         current = self._store.detailed_monitoring_binding(server_id)
         if current != binding or self._matching_source(current) is not source:
             raise DetailedMonitoringError(503, "Detailed monitoring binding changed")
         return data
 
 
-def load_monitoring_catalog(path, store):
+def load_monitoring_catalog(path: str | Path, store: Store) -> MonitoringCatalog:
     """Read a root-owned, private catalog specified at trusted Hub startup."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as handle:

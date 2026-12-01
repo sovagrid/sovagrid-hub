@@ -12,8 +12,11 @@ from pathlib import Path
 import re
 import sqlite3
 import time
+from typing import cast
 
 from .detailed_monitoring import DetailedMonitoringError, METRIC_NAMES, valid_server_id
+from .persistence.context import StoreContext
+from .monitoring_types import ManagedMonitoringStatus
 
 MANAGED_SOURCE_ID = "sovagrid-managed"
 MANAGED_ORIGIN = "http://127.0.0.1:9090"
@@ -24,28 +27,28 @@ FRESHNESS_SECONDS = 90
 MAX_EXPORT_TARGETS = 1024
 
 
-def require_host_monitoring_command():
+def require_host_monitoring_command() -> None:
     if os.getpid() != 1 or os.getuid() != 10001 or os.geteuid() != 10001:
         raise PermissionError("Managed monitoring requires a host-authorized one-shot Hub container")
 
 
-def migrate_managed_monitoring(db):
+def migrate_managed_monitoring(db: sqlite3.Connection) -> None:
     db.execute("""CREATE TABLE IF NOT EXISTS managed_monitoring(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1),
         revision INTEGER NOT NULL,
         exporter_token_sha256 TEXT CHECK(exporter_token_sha256 IS NULL OR length(exporter_token_sha256)=64))""")
 
 
-def _managed_monitoring_row(db):
-    return db.execute("SELECT revision,exporter_token_sha256 FROM managed_monitoring WHERE singleton=1").fetchone()
+def _managed_monitoring_row(db: sqlite3.Connection) -> sqlite3.Row | None:
+    return cast(sqlite3.Row | None, db.execute("SELECT revision,exporter_token_sha256 FROM managed_monitoring WHERE singleton=1").fetchone())
 
 
-def _status(row):
+def _status(row: sqlite3.Row | None) -> ManagedMonitoringStatus:
     return ({"enabled": row["exporter_token_sha256"] is not None, "revision": row["revision"]}
             if row is not None else {"enabled": False, "revision": 0})
 
 
-def read_managed_monitoring_status(db_path):
+def read_managed_monitoring_status(db_path: str | Path) -> ManagedMonitoringStatus:
     """Read live state without running migrations or opening a writable SQLite connection."""
     try:
         uri = Path(db_path).absolute().as_uri() + "?mode=ro"
@@ -56,12 +59,12 @@ def read_managed_monitoring_status(db_path):
         raise ValueError("Managed monitoring status unavailable") from None
 
 
-class ManagedMonitoringStore:
-    def managed_monitoring_status(self):
+class ManagedMonitoringStore(StoreContext):
+    def managed_monitoring_status(self) -> ManagedMonitoringStatus:
         with self.connection() as db:
             return _status(_managed_monitoring_row(db))
 
-    def set_managed_monitoring(self, revision, digest):
+    def set_managed_monitoring(self, revision: object, digest: object) -> ManagedMonitoringStatus:
         require_host_monitoring_command()
         if type(revision) is not int or not 0 <= revision <= 2**63 - 2:
             raise ValueError("Invalid managed monitoring revision")
@@ -83,7 +86,7 @@ class ManagedMonitoringStore:
                                     details={"enabled": digest is not None, "revision": current_revision})
             return {"enabled": digest is not None, "revision": current_revision}
 
-    def _require_scrape_bearer(self, db, authorization):
+    def _require_scrape_bearer(self, db: sqlite3.Connection, authorization: str) -> None:
         row = _managed_monitoring_row(db)
         digest = row["exporter_token_sha256"] if row is not None else None
         if digest is None:
@@ -92,7 +95,7 @@ class ManagedMonitoringStore:
         if match is None or not hmac.compare_digest(hashlib.sha256(match[1].encode("ascii")).hexdigest(), digest):
             raise DetailedMonitoringError(401, "Unauthorized")
 
-    def scrape_managed_monitoring(self, authorization):
+    def scrape_managed_monitoring(self, authorization: str) -> bytes:
         now = int(time.time())
         cutoff = now - FRESHNESS_SECONDS
         with self.connection() as db:

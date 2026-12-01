@@ -7,13 +7,15 @@ from __future__ import annotations
 import re
 import socket
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, SplitResult
+from ..context import HandlerContext
 from ...auth import AuthenticationError, AuthorizationError
 from ...backup_client import BackupClientError, HOST_ID, HOST_SHA
 
 
-class HostBackupRoutes:
-    def _get_host_backups(self, url) -> bool:
+
+class HostBackupRoutes(HandlerContext):
+    def _get_host_backups(self, url: SplitResult) -> bool:
         host_base = "/api/v1/host-backups"
         host_portable_download = re.fullmatch(
             r"/api/v1/host-backups/operations/([0-9a-f]{32})/portable/download/(archive|host_manifest|images|images_manifest|receipt)",
@@ -66,7 +68,7 @@ class HostBackupRoutes:
             return True
         return False
 
-    def _post_host_backups(self, path) -> bool:
+    def _post_host_backups(self, path: str) -> bool:
         host_base = "/api/v1/host-backups"
         host_portable_start = path == host_base + "/portable/operations"
         host_download_grant = re.fullmatch(

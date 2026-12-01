@@ -20,7 +20,7 @@ def _count(value: object, maximum: int = 2048) -> int:
     return value
 
 
-def project_amnezia_details(snapshot: dict, outer_timestamp: int, now: int) -> dict:
+def project_amnezia_details(snapshot: dict[str, object], outer_timestamp: int, now: int) -> dict[str, object]:
     """Reject malformed/expanded schemas; never forward config, IDs or keys."""
     unavailable = {"schema_version": 1, "source_status": "unavailable", "services": []}
     source = snapshot.get("amnezia_details")

@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import re
 from time import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, SplitResult
+from ..context import HandlerContext
 from ...store import InodeSettingsConflict, MonitoringSettingsConflict, PressureSettingsConflict
 from ...container_alerts import ContainerAlertConflict, ContainerAlertInventoryUnavailable
 from ...detailed_monitoring import DetailedMonitoringError, MetricWindow, PERIODS, valid_server_id
@@ -16,8 +17,11 @@ from ...filesystem_alerts import FilesystemAlertConflict, FilesystemAlertInvento
 MAX_HISTORY_AGE_SECONDS = 30 * 86400
 
 
-class MonitoringRoutes:
-    def _get_detailed_metrics(self, url) -> bool:
+
+class MonitoringRoutes(HandlerContext):
+    _body_auth: tuple[str, str | None] | None
+
+    def _get_detailed_metrics(self, url: SplitResult) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/metrics/detailed", url.path)
         if match is None:
             return False
@@ -73,7 +77,7 @@ class MonitoringRoutes:
                          "step_seconds": window.step_seconds, "series": series})
         return True
 
-    def _get_monitoring_settings(self, url) -> bool:
+    def _get_monitoring_settings(self, url: SplitResult) -> bool:
         if url.path == "/api/v1/monitoring/settings":
             self._send(200, {"settings": self.app.store.monitoring_settings()})
             return True
@@ -91,7 +95,7 @@ class MonitoringRoutes:
             return True
         return False
 
-    def _get_alert_rules(self, url) -> bool:
+    def _get_alert_rules(self, url: SplitResult) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/containers/alerts", url.path)
         if match:
             if url.query:
@@ -118,7 +122,7 @@ class MonitoringRoutes:
             return True
         return False
 
-    def _get_metrics_incidents(self, url) -> bool:
+    def _get_metrics_incidents(self, url: SplitResult) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/metrics", url.path)
         if match:
             server_id = match.group(1)
@@ -143,7 +147,8 @@ class MonitoringRoutes:
             return True
         return False
 
-    def _post_monitoring_settings(self, path) -> bool:
+    def _post_monitoring_settings(self, path: str) -> bool:
+        settings: object
         if path == "/api/v1/monitoring/settings":
             data = self._body()
             if data is None:
@@ -194,7 +199,7 @@ class MonitoringRoutes:
             return True
         return False
 
-    def _post_incident_ack(self, path) -> bool:
+    def _post_incident_ack(self, path: str) -> bool:
         match = re.fullmatch(r"/api/v1/incidents/([^/]+)/ack", path)
         if match:
             incident = self.app.store.acknowledge(match.group(1), session_token=self._token())
@@ -205,7 +210,7 @@ class MonitoringRoutes:
             return True
         return False
 
-    def _put(self):
+    def _put(self) -> None:
         self._body_auth = None
         url = urlsplit(self.path)
         if self._monitoring_source(url):
@@ -266,7 +271,8 @@ class MonitoringRoutes:
             return
         self._send(200, result)
 
-    def _checks_get(self, url):
+    def _checks_get(self, url: SplitResult) -> bool:
+        result: object
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/checks(?:/(config)|/([^/]+)/history)?", url.path)
         if match is None:
             return False
@@ -292,7 +298,8 @@ class MonitoringRoutes:
         self._send(200, result)
         return True
 
-    def _checks_post(self, path):
+    def _checks_post(self, path: str) -> bool:
+        result: object
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/checks/(config|claim|([^/]+)/(run|result))", path)
         if match is None:
             return False

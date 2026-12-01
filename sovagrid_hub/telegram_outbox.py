@@ -8,7 +8,11 @@ between HTTP success and the delivered marker may cause a duplicate delivery.
 
 from __future__ import annotations
 
+import sqlite3
+from typing import cast
+from .notice_types import TelegramNotice
 import time
+from .persistence.context import StoreContext
 
 NOTICE_TTL_SECONDS = 7 * 86400
 NOTICE_HISTORY_SECONDS = 30 * 86400
@@ -38,13 +42,13 @@ TELEGRAM_OUTBOX_DDL = (
 )
 
 
-def migrate_telegram_outbox(db) -> None:
+def migrate_telegram_outbox(db: sqlite3.Connection) -> None:
     for statement in TELEGRAM_OUTBOX_DDL:
         db.execute(statement)
 
 
-class TelegramOutboxStore:
-    def _prune_telegram_notices(self, db, now: int) -> None:
+class TelegramOutboxStore(StoreContext):
+    def _prune_telegram_notices(self, db: sqlite3.Connection, now: int) -> None:
         expired = db.execute("""UPDATE telegram_notice_outbox
             SET dropped_at=?, lease_until=NULL
             WHERE delivered_at IS NULL AND dropped_at IS NULL AND expires_at<=?""",
@@ -56,7 +60,7 @@ class TelegramOutboxStore:
             WHERE delivered_at<? OR dropped_at<?""",
             (now - NOTICE_HISTORY_SECONDS, now - NOTICE_HISTORY_SECONDS))
 
-    def _queue_telegram_notice(self, db, *, kind: str, source_id: str,
+    def _queue_telegram_notice(self, db: sqlite3.Connection, *, kind: str, source_id: str,
                                user_id: int, chat_id: int, now: int,
                                server_id: str | None = None, role: str | None = None,
                                pairing_requested_at: int | None = None) -> bool:
@@ -79,8 +83,8 @@ class TelegramOutboxStore:
             WHERE kind=? AND source_id=? AND chat_id=?""",
             (kind, source_id, chat_id)).fetchone():
             return False
-        pending = db.execute("""SELECT COUNT(*) FROM telegram_notice_outbox
-            WHERE delivered_at IS NULL AND dropped_at IS NULL""").fetchone()[0]
+        pending = int(db.execute("""SELECT COUNT(*) FROM telegram_notice_outbox
+            WHERE delivered_at IS NULL AND dropped_at IS NULL""").fetchone()[0])
         if pending >= NOTICE_MAX_PENDING:
             oldest = db.execute("""SELECT id FROM telegram_notice_outbox
                 WHERE delivered_at IS NULL AND dropped_at IS NULL
@@ -103,7 +107,7 @@ class TelegramOutboxStore:
              pairing_requested_at, now, now + NOTICE_TTL_SECONDS, now))
         return True
 
-    def _telegram_notice_allowed(self, db, row) -> dict | None:
+    def _telegram_notice_allowed(self, db: sqlite3.Connection, row: sqlite3.Row) -> TelegramNotice | None:
         if row["user_id"] != row["chat_id"]:
             return None
         if row["kind"] == "job_result":
@@ -135,7 +139,7 @@ class TelegramOutboxStore:
                     pairing["requested_at"] == row["pairing_requested_at"] else None)
         return None
 
-    def claim_telegram_notice(self, now: int | None = None) -> dict | None:
+    def claim_telegram_notice(self, now: int | None = None) -> TelegramNotice | None:
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -156,8 +160,8 @@ class TelegramOutboxStore:
                 db.execute("""UPDATE telegram_notice_outbox
                     SET lease_generation=?, lease_until=? WHERE id=?""",
                     (generation, now + NOTICE_LEASE_SECONDS, row["id"]))
-                return {**dict(row), **details, "lease_generation": generation,
-                        "lease_until": now + NOTICE_LEASE_SECONDS}
+                return cast(TelegramNotice, {**dict(row), **details, "lease_generation": generation,
+                        "lease_until": now + NOTICE_LEASE_SECONDS})
             return None
 
     def telegram_notice_send_allowed(self, row_id: int, generation: int,
@@ -211,5 +215,5 @@ class TelegramOutboxStore:
 
     def telegram_notice_pending_count(self) -> int:
         with self.connection() as db:
-            return db.execute("""SELECT COUNT(*) FROM telegram_notice_outbox
-                WHERE delivered_at IS NULL AND dropped_at IS NULL""").fetchone()[0]
+            return int(db.execute("""SELECT COUNT(*) FROM telegram_notice_outbox
+                WHERE delivered_at IS NULL AND dropped_at IS NULL""").fetchone()[0])

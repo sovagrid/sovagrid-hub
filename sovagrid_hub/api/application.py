@@ -10,6 +10,11 @@ import re
 import secrets
 import threading
 import time
+from typing import TypeVar, cast
+from ..telegram_runtime import TelegramRuntime
+from ..job_types import JobSnapshot
+from ..detailed_monitoring import DetailedMetricsSource
+from ..auth_types import FirstFactorResult, ProofResult, RevocationPayload
 from ..store import Store
 from ..terminal import TerminalRegistry
 from ..files import FileRegistry
@@ -25,13 +30,14 @@ from ..local_settings import LocalSettingsClient, validate_config as local_confi
 from ..monitoring_sources import MonitoringCatalog
 from .constants import BUNDLE_MANIFEST_SHA256, DEFAULT_PANEL_PATH
 
+R = TypeVar("R", bound=RevocationPayload)
 
 class HubApp:
-    def __init__(self, store: Store, telegram=None, trusted_proxies: set[str] | None = None,
-                 vpn_status_path: str = "/vpn/status.json", backups=None, host_backups=None,
-                 public_web=None, local_web=None, release_feed=None,
-                 external_agent_update=None, *, independent_terminal_writes: bool = False,
-                 detailed_monitoring=None, monitoring_catalog=None):
+    def __init__(self, store: Store, telegram: TelegramRuntime | None = None, trusted_proxies: set[str] | None = None,
+                 vpn_status_path: str = "/vpn/status.json", backups: BackupBrokerClient | None = None, host_backups: HostBackupBrokerClient | None = None,
+                 public_web: PublicSettingsClient | None = None, local_web: LocalSettingsClient | None = None, release_feed: ReleaseFeedBrokerClient | None = None,
+                 external_agent_update: ExternalAgentUpdateBrokerClient | None = None, *, independent_terminal_writes: bool = False,
+                 detailed_monitoring: DetailedMetricsSource | None = None, monitoring_catalog: MonitoringCatalog | None = None) -> None:
         self.store = store
         # Deployment must verify update and restore compatibility before enabling writes.
         self.independent_terminal_writes = independent_terminal_writes is True
@@ -78,7 +84,7 @@ class HubApp:
         self.ssh_grant_attempts: dict[str, tuple[int, float, float]] = {}
         self.password_attempts: dict[str, tuple[int, float, float]] = {}
 
-    def close_disabled_relays(self, server_id: str, *, commands_enabled: bool, terminal_enabled: bool):
+    def close_disabled_relays(self, server_id: str, *, commands_enabled: bool, terminal_enabled: bool) -> None:
         """Apply a committed permission change while holding agent_maintenance_lock."""
         if not commands_enabled:
             self.files.close_server(server_id)
@@ -190,7 +196,7 @@ class HubApp:
             return None
         return path
 
-    def login(self, username: str, password: str, source_ip: str = "127.0.0.1"):
+    def login(self, username: str, password: str, source_ip: str = "127.0.0.1") -> ProofResult[FirstFactorResult]:
         with self.login_lock:
             now = time.monotonic()
             # Bound memory even if clients use many IP addresses.
@@ -213,7 +219,7 @@ class HubApp:
             self.login_attempts.pop(source_ip, None)
             return "ok", result
 
-    def redeem_ssh_grant(self, grant: object, source_ip: str):
+    def redeem_ssh_grant(self, grant: object, source_ip: str) -> ProofResult[FirstFactorResult]:
         with self.login_lock:
             now = time.monotonic()
             if len(self.ssh_grant_attempts) > 4096:
@@ -269,17 +275,17 @@ class HubApp:
                 self.password_attempts[key] = (count, now + 30 if count >= 5 else 0.0, now)
             return "invalid"
 
-    def close_revoked(self, result: dict) -> dict:
+    def close_revoked(self, result: R) -> R:
         # Private session hashes are never part of an HTTP response.
-        for owner in result.pop("_revoked_hashes", []):
+        for owner in cast(RevocationPayload, result).pop("_revoked_hashes", []):
             self.terminals.close_owner(owner)
             self.files.close_owner(owner)
         return result
 
-    def emit(self, events: list[dict]):
+    def emit(self, events: list[dict[str, object]]) -> None:
         if self.telegram and events:
             self.telegram.enqueue(events)
 
-    def emit_job_result(self, job: dict):
+    def emit_job_result(self, job: JobSnapshot) -> None:
         if self.telegram and job.get("just_completed") and job.get("source") == "telegram":
             self.telegram.enqueue_job_result(job)

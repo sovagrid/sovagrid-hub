@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import json
 import hashlib
-from urllib.parse import urlsplit
+from ...web_types import WebConfig
+from urllib.parse import urlsplit, SplitResult
+from ..context import HandlerContext
 from ...public_settings import (
     PublicSettingsClientError,
     PublicSettingsError,
@@ -18,8 +20,9 @@ from ...local_settings import validate_config as local_config
 from ..constants import DEFAULT_PANEL_PATH
 
 
-class WebSettingsRoutes:
-    def _get_web_settings(self, url) -> bool:
+
+class WebSettingsRoutes(HandlerContext):
+    def _get_web_settings(self, url: SplitResult) -> bool:
         if url.path == "/api/v1/public-web":
             if not self._admin():
                 return True
@@ -52,7 +55,7 @@ class WebSettingsRoutes:
             return True
         return False
 
-    def _post_web_settings(self, path) -> bool:
+    def _post_web_settings(self, path: str) -> bool:
         if path in ("/api/v1/public-web/preview", "/api/v1/public-web/apply"):
             if not self._admin() or not self._public_web_origin_ok():
                 return True
@@ -141,37 +144,38 @@ class WebSettingsRoutes:
             if not valid:
                 self._error(400, "Invalid local Web " + action)
                 return True
+            local_value: WebConfig | None
             if action != "disable":
                 try:
-                    config = local_config(data["config"])
+                    local_value = local_config(data["config"])
                 except PublicSettingsError:
                     self._error(400, "Invalid local panel path or root behavior")
                     return True
             else:
-                config = None
+                local_value = None
             if not self.app.local_web_lock.acquire(blocking=False):
                 self._error(409, "Local Web operation is busy")
                 return True
             try:
-                config_sha = (hashlib.sha256(json.dumps(config, sort_keys=True,
+                local_sha = (hashlib.sha256(json.dumps(local_value, sort_keys=True,
                                                        separators=(",", ":")).encode()).hexdigest()
-                              if config is not None else None)
+                              if local_value is not None else None)
                 self.app.store.audit_local_web_request(
-                    action, config_sha, request_id=data.get("request_id"),
+                    action, local_sha, request_id=data.get("request_id"),
                     session_token=self._token())
                 if action != "preview":
                     self.app._invalidate_panel_location()
                 if action == "preview":
-                    result = self.app.local_web.preview(config)
+                    result = self.app.local_web.preview(local_value)
                 elif action == "apply":
-                    result = self.app.local_web.apply(config, data["expected_state_sha256"],
+                    result = self.app.local_web.apply(local_value, data["expected_state_sha256"],
                                                       data["source_manifest_sha256"],
                                                       data["request_id"])
                 else:
                     result = self.app.local_web.disable(data["expected_state_sha256"],
                                                         data["request_id"])
                 if action != "preview":
-                    self.app._set_panel_location(config["panel_path"] if config is not None
+                    self.app._set_panel_location(local_value["panel_path"] if local_value is not None
                                                  else DEFAULT_PANEL_PATH)
                 if not self.app.store.unrestricted_admin(self._token()):
                     self._error(401, "Unauthorized")

@@ -14,8 +14,19 @@ import stat
 import subprocess
 import time
 import uuid
-
+from typing import Mapping, TypedDict, cast
+from .process_types import BinaryCommandRunner
 from .external_agent_control import valid_sha
+
+
+class ExternalStatus(TypedDict):
+    format: int
+    request_id: str
+    phase: str
+    created_at: int
+    updated_at: int
+    error: str | None
+
 
 
 ROOT = Path("/var/lib/sovagrid/external-agent-operations")
@@ -42,7 +53,7 @@ def canonical_id(value: object) -> bool:
         return False
 
 
-def _unique(pairs):
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result = {}
     for key, value in pairs:
         if key in result:
@@ -51,7 +62,7 @@ def _unique(pairs):
     return result
 
 
-def _bytes(value: dict) -> bytes:
+def _bytes(value: Mapping[str, object]) -> bytes:
     return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
 
 
@@ -71,7 +82,7 @@ def valid_status(value: object, *, request_id: str | None = None) -> bool:
 class ExternalOperationStore:
     def __init__(self, *, root: Path = ROOT, unit_file: Path = UNIT_FILE,
                  unit_marker: Path = UNIT_MARKER,
-                 uid: int = 0, gid: int = 0, run=subprocess.run):
+                 uid: int = 0, gid: int = 0, run: BinaryCommandRunner = subprocess.run) -> None:
         self.root, self.unit_file = Path(root), Path(unit_file)
         self.unit_marker = Path(unit_marker)
         self.uid, self.gid, self.run = uid, gid, run
@@ -113,7 +124,7 @@ class ExternalOperationStore:
         finally:
             os.close(fd)
 
-    def _json(self, path: Path, limit: int) -> dict:
+    def _json(self, path: Path, limit: int) -> dict[str, object]:
         raw = self._regular(path, limit)
         try:
             value = json.loads(raw, object_pairs_hook=_unique)
@@ -123,7 +134,7 @@ class ExternalOperationStore:
             raise ExternalOperationError("EXTERNAL_INVALID_STATE")
         return value
 
-    def _write_new(self, path: Path, value: dict) -> None:
+    def _write_new(self, path: Path, value: Mapping[str, object]) -> None:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW |
                      os.O_CLOEXEC, 0o600)
         try:
@@ -152,7 +163,7 @@ class ExternalOperationStore:
         finally:
             os.close(fd)
 
-    def _lock(self, path: Path):
+    def _lock(self, path: Path) -> int:
         fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid or
@@ -163,7 +174,7 @@ class ExternalOperationStore:
         fcntl.flock(fd, fcntl.LOCK_EX)
         return fd
 
-    def _request(self, directory: Path, request_id: str) -> dict:
+    def _request(self, directory: Path, request_id: str) -> dict[str, object]:
         value = self._json(directory / "request.json", 1024)
         if (set(value) != REQUEST_FIELDS or type(value["format"]) is not int or
                 value["format"] != 1 or value["request_id"] != request_id or
@@ -171,20 +182,20 @@ class ExternalOperationStore:
             raise ExternalOperationError("EXTERNAL_INVALID_STATE")
         return value
 
-    def _status(self, directory: Path, request_id: str) -> dict:
+    def _status(self, directory: Path, request_id: str) -> ExternalStatus:
         value = self._json(directory / "status.json", 512)
         if not valid_status(value, request_id=request_id):
             raise ExternalOperationError("EXTERNAL_INVALID_STATE")
-        return value
+        return cast(ExternalStatus, value)
 
     def _change_status(self, directory: Path, request_id: str, *, error: str,
-                       phase: str, from_phases: tuple[str, ...] = ("accepted",)) -> dict:
+                       phase: str, from_phases: tuple[str, ...] = ("accepted",)) -> ExternalStatus:
         fd = self._lock(directory / "status.lock")
         try:
             value = self._status(directory, request_id)
             if value["phase"] not in from_phases:
                 return value
-            next_value = {**value, "phase": phase, "error": error,
+            next_value: ExternalStatus = {**value, "phase": phase, "error": error,
                           "updated_at": max(value["updated_at"], int(time.time()))}
             temporary = directory / (".status-" + secrets.token_hex(8))
             self._write_new(temporary, next_value)
@@ -211,7 +222,7 @@ class ExternalOperationStore:
             raise ExternalOperationError("EXTERNAL_UNAVAILABLE")
 
     def apply(self, request_id: str, archive_sha256: str, current_hub_manifest_sha256: str,
-              external_agent_manifest_sha256: str, review_sha256: str) -> dict:
+              external_agent_manifest_sha256: str, review_sha256: str) -> ExternalStatus:
         if not canonical_id(request_id) or not all(valid_sha(value) for value in (
                 archive_sha256, current_hub_manifest_sha256,
                 external_agent_manifest_sha256, review_sha256)):
@@ -292,7 +303,7 @@ class ExternalOperationStore:
                                        error="START_UNCERTAIN")
         return self.status(request_id)
 
-    def status(self, request_id: str) -> dict:
+    def status(self, request_id: str) -> ExternalStatus:
         if not canonical_id(request_id):
             raise ExternalOperationError("EXTERNAL_INVALID_REQUEST")
         self._base()
@@ -327,7 +338,7 @@ class ExternalOperationStore:
                                            from_phases=("accepted", "running"))
         return value
 
-    def list(self) -> list[dict]:
+    def list(self) -> list[ExternalStatus]:
         self._base()
         items = [item for item in self.root.iterdir() if canonical_id(item.name)]
         if len(items) > MAX_OPERATIONS:

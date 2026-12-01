@@ -8,8 +8,14 @@ import json
 import math
 import re
 import time
+from collections.abc import Mapping
+from typing import Literal, cast, overload
 
 from ..journal_actions import UNIT_NAME
+from ..telemetry_types import (
+    ClockDetails, ContainerDetails, ContainerEngine, ContainersSnapshot, FilesystemDetails,
+    Metric, MetricDetails, ProcessDetails, SwapDetails,
+)
 from .constants import (
     CLOCK_FIELDS,
     CLOCK_MAX_EPOCH,
@@ -32,7 +38,19 @@ from .constants import (
 from .errors import InvalidMetric
 
 
-def _detail_number(value, name: str, *, integer: bool = False, percent: bool = False):
+@overload
+def _detail_number(value: object, name: str, *, integer: Literal[True], percent: bool = False) -> int: ...
+
+
+@overload
+def _detail_number(value: object, name: str, *, integer: Literal[False] = False, percent: bool = False) -> float: ...
+
+
+@overload
+def _detail_number(value: object, name: str, *, integer: bool, percent: bool = False) -> int | float: ...
+
+
+def _detail_number(value: object, name: str, *, integer: bool = False, percent: bool = False) -> int | float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise InvalidMetric(f"details.{name} must be a finite number")
     if value < 0 or (percent and value > 100):
@@ -48,13 +66,13 @@ def _detail_number(value, name: str, *, integer: bool = False, percent: bool = F
     return int(value) if integer else float(value)
 
 
-def _detail_name(value, name: str, max_length: int):
+def _detail_name(value: object, name: str, max_length: int) -> str:
     if not isinstance(value, str) or not 1 <= len(value) <= max_length or not value.isprintable():
         raise InvalidMetric(f"details.{name} is invalid")
     return value
 
 
-def _validate_clock(value: object) -> dict:
+def _validate_clock(value: object) -> ClockDetails:
     if not isinstance(value, dict) or set(value) != CLOCK_FIELDS:
         raise InvalidMetric("details.clock has invalid fields")
     system = value["system_utc_epoch"]
@@ -75,10 +93,10 @@ def _validate_clock(value: object) -> dict:
     if (rtc is None) != (offset is None) or (rtc is not None and
             (value["rtc_local_time"] is not False or rtc - system != offset)):
         raise InvalidMetric("details.clock RTC fields are inconsistent")
-    return {key: value[key] for key in CLOCK_FIELDS}
+    return cast(ClockDetails, {key: value[key] for key in CLOCK_FIELDS})
 
 
-def _validate_containers(value: object) -> dict:
+def _validate_containers(value: object) -> ContainersSnapshot:
     if (not isinstance(value, dict) or set(value) != {"version", "collected_at", "engines"} or
             type(value["version"]) is not int or value["version"] != 1):
         raise InvalidMetric("details.containers has invalid fields")
@@ -88,7 +106,7 @@ def _validate_containers(value: object) -> dict:
     engines = value["engines"]
     if not isinstance(engines, list) or len(engines) != 2:
         raise InvalidMetric("details.containers.engines is invalid")
-    clean_engines = []
+    clean_engines: list[ContainerEngine] = []
     for expected, engine in zip(("docker", "podman"), engines):
         if (not isinstance(engine, dict) or set(engine) != {"engine", "source_status", "reason", "truncated", "containers"} or
                 engine["engine"] != expected or engine["source_status"] not in ("ok", "unavailable") or
@@ -97,7 +115,8 @@ def _validate_containers(value: object) -> dict:
                 (engine["source_status"] == "ok") != (engine["reason"] is None) or
                 (engine["source_status"] == "unavailable" and (engine["containers"] or engine["truncated"]))):
             raise InvalidMetric("details.containers engine is invalid")
-        clean_items, seen = [], set()
+        clean_items: list[ContainerDetails] = []
+        seen: set[str] = set()
         for item in engine["containers"]:
             if not isinstance(item, dict) or set(item) != {"id", "name", "image", "state", "health", "restarts", "cpu_percent", "memory_bytes"}:
                 raise InvalidMetric("details.containers item has invalid fields")
@@ -115,19 +134,19 @@ def _validate_containers(value: object) -> dict:
                 raise InvalidMetric("details.containers.cpu_percent is invalid")
             if memory is not None and (type(memory) is not int or not 0 <= memory <= 2**63 - 1):
                 raise InvalidMetric("details.containers.memory_bytes is invalid")
-            clean_items.append({key: item[key] for key in ("id", "name", "image", "state", "health", "restarts", "cpu_percent", "memory_bytes")})
+            clean_items.append(cast(ContainerDetails, {key: item[key] for key in ("id", "name", "image", "state", "health", "restarts", "cpu_percent", "memory_bytes")}))
         clean_engines.append({"engine": expected, "source_status": engine["source_status"], "reason": engine["reason"],
                               "truncated": engine["truncated"], "containers": clean_items})
-    clean = {"version": 1, "collected_at": stamp, "engines": clean_engines}
+    clean: ContainersSnapshot = {"version": 1, "collected_at": stamp, "engines": clean_engines}
     if len(json.dumps(clean, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 10000:
         raise InvalidMetric("details.containers exceeds 10 KiB")
     return clean
 
 
-def _validate_pressure(value: object) -> dict:
+def _validate_pressure(value: object) -> dict[str, dict[str, dict[str, int | float]]]:
     if not isinstance(value, dict) or not value or set(value) - set(PRESSURE_MODES):
         raise InvalidMetric("details.pressure has invalid resources")
-    clean = {}
+    clean: dict[str, dict[str, dict[str, int | float]]] = {}
     for resource, modes in PRESSURE_MODES.items():
         if resource not in value:
             continue
@@ -150,10 +169,10 @@ def _validate_pressure(value: object) -> dict:
     return clean
 
 
-def validate_details(details: object) -> dict:
+def validate_details(details: object) -> MetricDetails:
     if not isinstance(details, dict) or set(details) - DETAIL_KEYS:
         raise InvalidMetric("details must be an object with supported categories")
-    clean = {}
+    clean: dict[str, object] = {}
     if "filesystems_truncated" in details:
         if type(details["filesystems_truncated"]) is not bool:
             raise InvalidMetric("details.filesystems_truncated must be a boolean")
@@ -176,13 +195,14 @@ def validate_details(details: object) -> dict:
         item = details["swap"]
         if not isinstance(item, dict) or set(item) != {"total_bytes", "free_bytes", "used_percent"}:
             raise InvalidMetric("details.swap has invalid fields")
-        clean["swap"] = {
+        swap: SwapDetails = {
             "total_bytes": _detail_number(item["total_bytes"], "swap.total_bytes", integer=True),
             "free_bytes": _detail_number(item["free_bytes"], "swap.free_bytes", integer=True),
             "used_percent": _detail_number(item["used_percent"], "swap.used_percent", percent=True),
         }
-        if clean["swap"]["free_bytes"] > clean["swap"]["total_bytes"]:
+        if swap["free_bytes"] > swap["total_bytes"]:
             raise InvalidMetric("details.swap free_bytes exceeds total_bytes")
+        clean["swap"] = swap
     for key, name_key, max_name, numeric_fields in (
         ("filesystems", "mountpoint", 128, {"total_bytes": "int", "available_bytes": "int", "used_percent": "percent",
                                              "inodes_total": "int", "inodes_available": "int", "inodes_used_percent": "percent"}),
@@ -194,26 +214,27 @@ def validate_details(details: object) -> dict:
         items = details[key]
         if not isinstance(items, list) or len(items) > 16:
             raise InvalidMetric(f"details.{key} must contain at most 16 items")
-        clean_items = []
-        seen = set()
+        clean_entries: list[dict[str, str | int | float]] = []
+        seen_names: set[str] = set()
         for item in items:
             extra = {"fstype"} if key == "filesystems" else set()
             if not isinstance(item, dict) or set(item) != {name_key, *numeric_fields, *extra}:
                 raise InvalidMetric(f"details.{key} item has invalid fields")
             name = _detail_name(item[name_key], f"{key}.{name_key}", max_name)
-            if name in seen:
+            if name in seen_names:
                 raise InvalidMetric(f"details.{key} contains duplicate names")
-            seen.add(name)
-            clean_item = {name_key: name}
+            seen_names.add(name)
+            clean_item: dict[str, str | int | float] = {name_key: name}
             if key == "filesystems":
                 clean_item["fstype"] = _detail_name(item["fstype"], "filesystems.fstype", 32)
             for field, kind in numeric_fields.items():
                 clean_item[field] = _detail_number(item[field], f"{key}.{field}", integer=kind == "int", percent=kind == "percent")
             if key == "filesystems":
-                if clean_item["available_bytes"] > clean_item["total_bytes"] or clean_item["inodes_available"] > clean_item["inodes_total"]:
+                filesystem = cast(FilesystemDetails, clean_item)
+                if filesystem["available_bytes"] > filesystem["total_bytes"] or filesystem["inodes_available"] > filesystem["inodes_total"]:
                     raise InvalidMetric("details.filesystems available exceeds total")
-            clean_items.append(clean_item)
-        clean[key] = clean_items
+            clean_entries.append(clean_item)
+        clean[key] = clean_entries
     for key in ("load5", "load15"):
         if key in details:
             clean[key] = _detail_number(details[key], key)
@@ -226,21 +247,21 @@ def validate_details(details: object) -> dict:
         items = details["top_processes"]
         if not isinstance(items, list) or len(items) > 10:
             raise InvalidMetric("details.top_processes must contain at most 10 items")
-        clean_items = []
-        seen = set()
+        processes: list[ProcessDetails] = []
+        seen_processes: set[int] = set()
         for item in items:
             if not isinstance(item, dict) or set(item) != {"pid", "name", "rss_bytes"}:
                 raise InvalidMetric("details.top_processes item has invalid fields")
             pid = item["pid"]
             name = item["name"]
             rss = item["rss_bytes"]
-            if (type(pid) is not int or not 1 <= pid <= 2**31 - 1 or pid in seen
+            if (type(pid) is not int or not 1 <= pid <= 2**31 - 1 or pid in seen_processes
                     or not isinstance(name, str) or not PROCESS_NAME.fullmatch(name)
                     or type(rss) is not int or not 0 < rss <= 2**63 - 1):
                 raise InvalidMetric("details.top_processes item is invalid")
-            seen.add(pid)
-            clean_items.append({"pid": pid, "name": name, "rss_bytes": rss})
-        clean["top_processes"] = clean_items
+            seen_processes.add(pid)
+            processes.append({"pid": pid, "name": name, "rss_bytes": rss})
+        clean["top_processes"] = processes
     if "services" in details:
         item = details["services"]
         if not isinstance(item, dict) or set(item) != {"failed_count", "units"}:
@@ -273,10 +294,10 @@ def validate_details(details: object) -> dict:
         clean["journal_units"] = list(units)
     if len(json.dumps(clean, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 12000:
         raise InvalidMetric("details exceeds 12 KiB")
-    return clean
+    return cast(MetricDetails, clean)
 
 
-def validate_metric(payload: object, now: float | None = None) -> dict:
+def validate_metric(payload: object, now: float | None = None) -> Metric:
     if not isinstance(payload, dict):
         raise InvalidMetric("Expected a JSON object")
     if now is None:
@@ -286,7 +307,7 @@ def validate_metric(payload: object, now: float | None = None) -> dict:
         raise InvalidMetric("Unknown metric fields")
     if set(METRIC_FIELDS + ("collected_at",)) - set(payload):
         raise InvalidMetric("Missing required metric fields")
-    clean = {}
+    clean: dict[str, object] = {}
     for field in METRIC_FIELDS + OPTIONAL_FIELDS + ("collected_at",):
         if field not in payload:
             continue
@@ -303,21 +324,22 @@ def validate_metric(payload: object, now: float | None = None) -> dict:
         clean[field] = float(value) if field in PERCENT_FIELDS or field == "load1" else int(value)
     if "details" in payload:
         clean["details"] = validate_details(payload["details"])
-    skew = abs(clean["collected_at"] - now)
-    clock = clean.get("details", {}).get("clock", {})
-    unsynchronized = (clock.get("ntp_synchronized") is False and
-                      abs(clock.get("system_utc_epoch", 0) - clean["collected_at"]) <= 10 and
+    metric = cast(Metric, clean)
+    skew = abs(metric["collected_at"] - now)
+    clock = metric.get("details", {}).get("clock")
+    unsynchronized = (clock is not None and clock["ntp_synchronized"] is False and
+                      abs(clock["system_utc_epoch"] - metric["collected_at"]) <= 10 and
                       skew <= 86400)
     if skew > 300 and not unsynchronized:
         raise InvalidMetric("collected_at differs from hub clock by more than five minutes")
     if skew > 30 and unsynchronized:
         # Graphs use Hub receipt time when the source clock is known to be
         # unreliable. Its own UTC epoch remains visible in diagnostics.
-        clean["collected_at"] = int(now)
-    return clean
+        metric["collected_at"] = int(now)
+    return metric
 
 
-def root_inode_percent(details: dict) -> float | None:
+def root_inode_percent(details: Mapping[str, object]) -> float | None:
     """Trust only a root mount with supported, internally consistent counters."""
     filesystems = details.get("filesystems")
     if not isinstance(filesystems, list):
@@ -328,7 +350,7 @@ def root_inode_percent(details: dict) -> float | None:
     total, available = root["inodes_total"], root["inodes_available"]
     if total <= 0 or not 0 <= available <= total:
         return None
-    used = round(100.0 * (1 - available / total), 2)
+    used: float = round(100.0 * (1 - available / total), 2)
     if abs(root["inodes_used_percent"] - used) > 0.05:
         return None
     return used

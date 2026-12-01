@@ -5,11 +5,14 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import parse_qs, urlsplit
+from typing import cast
+from urllib.parse import parse_qs, urlsplit, SplitResult
+from ..context import HandlerContext
 
 
-class AccountRoutes:
-    def _get_public(self, url) -> bool:
+
+class AccountRoutes(HandlerContext):
+    def _get_public(self, url: SplitResult) -> bool:
         if url.path == "/healthz":
             self._send(200, {"ok": True})
             return True
@@ -25,7 +28,7 @@ class AccountRoutes:
             return True
         return False
 
-    def _get_access(self, url) -> bool:
+    def _get_access(self, url: SplitResult) -> bool:
         user_access = re.fullmatch(r"/api/v1/users/([^/]+)/server-access", url.path)
         bot_access = re.fullmatch(r"/api/v1/telegram/bindings/([0-9]+)/([0-9]+)/server-access", url.path)
         if user_access or bot_access:
@@ -35,7 +38,7 @@ class AccountRoutes:
                 self._error(400, "Unexpected access query parameters")
                 return True
             kind = "user" if user_access else "bot"
-            key = (user_access.group(1),) if user_access else (int(bot_access.group(1)), int(bot_access.group(2)))
+            key = (user_access.group(1),) if user_access else (int(cast(re.Match[str], bot_access).group(1)), int(cast(re.Match[str], bot_access).group(2)))
             policy = self.app.store.server_access_policy(kind, key, session_token=self._token())
             if policy is None:
                 self._error(404, "Principal not found")
@@ -44,13 +47,14 @@ class AccountRoutes:
             return True
         return False
 
-    def _get_accounts(self, url) -> bool:
+    def _get_accounts(self, url: SplitResult) -> bool:
         if url.path == "/api/v1/users":
             self._send(200, {"users": self.app.store.users(session_token=self._token())})
             return True
         return False
 
-    def _post_accounts(self, path) -> bool:
+    def _post_accounts(self, path: str) -> bool:
+        result: object
         if path == "/api/v1/users":
             data = self._body()
             if data is None:
@@ -87,7 +91,8 @@ class AccountRoutes:
             return True
         return False
 
-    def _delete_accounts(self, url) -> bool:
+    def _delete_accounts(self, url: SplitResult) -> bool:
+        result: object
         path = url.path
         match = re.fullmatch(r"/api/v1/users/([^/]+)", path)
         if match:
@@ -109,7 +114,8 @@ class AccountRoutes:
             return True
         return False
 
-    def _patch(self):
+    def _patch(self) -> None:
+        result: object
         path = urlsplit(self.path).path
         if not self._admin():
             return
@@ -123,7 +129,7 @@ class AccountRoutes:
             if data is None:
                 return
             kind = "user" if user_access else "bot"
-            key = (user_access.group(1),) if user_access else (int(bot_access.group(1)), int(bot_access.group(2)))
+            key = (user_access.group(1),) if user_access else (int(cast(re.Match[str], bot_access).group(1)), int(cast(re.Match[str], bot_access).group(2)))
             try:
                 result = self.app.store.save_server_access_policy(kind, key, data, session_token=self._token())
             except ValueError as exc:

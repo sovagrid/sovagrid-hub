@@ -9,16 +9,52 @@ the Agent uses only outbound HTTPS requests and owns the PTY lifetime.
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from typing import Callable, TypedDict
+
+
+class TerminalSummary(TypedDict):
+    id: str
+    server_id: str
+    state: str
+    created_at: int
+
+
+class TerminalFrame(TypedDict, total=False):
+    seq: int
+    type: str
+    data: str
+    cols: int
+    rows: int
+
+
+class FrameAccepted(TypedDict):
+    accepted: bool
+    next_seq: int
+
+
+class TerminalLaunch(TypedDict):
+    id: str
+    cols: int
+    rows: int
+
+
+class TerminalEvents(TypedDict, total=False):
+    events: list[TerminalFrame]
+    next_after: int
+    state: str
+    reason: str | None
+    exit_code: int | None
 
 
 class TerminalError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
 
@@ -30,7 +66,7 @@ def decode_frame(value: object) -> bytes:
         raise TerminalError(400, "Invalid terminal frame")
     try:
         raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-    except (ValueError, base64.binascii.Error) as exc:
+    except (ValueError, binascii.Error) as exc:
         raise TerminalError(400, "Invalid terminal frame") from exc
     if (not 1 <= len(raw) <= 4096
             or base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") != value):
@@ -60,8 +96,8 @@ class TerminalSession:
     closed_at: float | None = None
     reason: str | None = None
     exit_code: int | None = None
-    controls: list[dict] = field(default_factory=list)
-    outputs: list[dict] = field(default_factory=list)
+    controls: list[TerminalFrame] = field(default_factory=list)
+    outputs: list[TerminalFrame] = field(default_factory=list)
     control_seq: int = 0
     output_seq: int = 0
     control_acked: int = 0
@@ -81,7 +117,7 @@ class TerminalRegistry:
     LIFE_SECONDS = 30 * 60
     RETAIN_SECONDS = 30
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._condition = threading.Condition()
         self._sessions: dict[str, TerminalSession] = {}
         self._keys: dict[tuple[str, str], tuple[str, int, int, str]] = {}
@@ -92,7 +128,7 @@ class TerminalRegistry:
     def _waiter_count(self) -> int:
         return len(self._browser_waiting) + len(self._agent_waiting) + len(self._next_waiting)
 
-    def _close(self, item: TerminalSession, reason: str, exit_code: int | None = None):
+    def _close(self, item: TerminalSession, reason: str, exit_code: int | None = None) -> None:
         if item.state == "closed":
             return
         item.state = "closed"
@@ -101,7 +137,7 @@ class TerminalRegistry:
         item.closed_at = time.monotonic()
         self._condition.notify_all()
 
-    def _sweep(self):
+    def _sweep(self) -> None:
         now = time.monotonic()
         for item in list(self._sessions.values()):
             if item.state != "closed":
@@ -125,12 +161,12 @@ class TerminalRegistry:
         return item
 
     @staticmethod
-    def _summary(item: TerminalSession) -> dict:
+    def _summary(item: TerminalSession) -> TerminalSummary:
         return {"id": item.id, "server_id": item.server_id,
                 "state": item.state, "created_at": item.created_at}
 
     def create(self, server_id: str, owner_hash: str, key: str,
-               cols: int, rows: int) -> tuple[dict, bool]:
+               cols: int, rows: int) -> tuple[TerminalSummary, bool]:
         with self._condition:
             self._sweep()
             previous = self._keys.get((owner_hash, key))
@@ -153,7 +189,7 @@ class TerminalRegistry:
             self._condition.notify_all()
             return self._summary(item), True
 
-    def next_agent(self, server_id: str) -> dict | None:
+    def next_agent(self, server_id: str) -> TerminalLaunch | None:
         deadline = time.monotonic() + 15
         with self._condition:
             if server_id in self._next_waiting or self._waiter_count() >= self.MAX_WAITERS:
@@ -185,7 +221,7 @@ class TerminalRegistry:
             item = self._sessions.get(session_id)
             return item.owner_hash if item and item.server_id == server_id and item.state == "starting" else None
 
-    def ready(self, server_id: str, session_id: str):
+    def ready(self, server_id: str, session_id: str) -> dict[str, str]:
         with self._condition:
             item = self._item(server_id, session_id)
             if item.state != "starting":
@@ -195,24 +231,24 @@ class TerminalRegistry:
             return {"state": item.state}
 
     def close(self, server_id: str, session_id: str, owner_hash: str | None = None,
-              reason: str = "closed") -> dict:
+              reason: str = "closed") -> dict[str, object]:
         with self._condition:
             item = self._item(server_id, session_id, owner_hash)
             self._close(item, reason)
             return {"closed": True}
 
-    def close_owner(self, owner_hash: str):
+    def close_owner(self, owner_hash: str) -> None:
         with self._condition:
             for item in self._sessions.values():
                 if item.owner_hash == owner_hash:
                     self._close(item, "session_revoked")
 
-    def close_all(self):
+    def close_all(self) -> None:
         with self._condition:
             for item in self._sessions.values():
                 self._close(item, "session_revoked")
 
-    def close_server(self, server_id: str, reason: str):
+    def close_server(self, server_id: str, reason: str) -> None:
         with self._condition:
             for item in self._sessions.values():
                 if item.server_id == server_id:
@@ -225,7 +261,7 @@ class TerminalRegistry:
             return any(item.server_id == server_id and item.state != "closed"
                        for item in self._sessions.values())
 
-    def _enqueue_control(self, item: TerminalSession, payload: dict) -> tuple[dict, bool]:
+    def _enqueue_control(self, item: TerminalSession, payload: TerminalFrame) -> tuple[FrameAccepted, bool]:
         if item.state == "closed":
             raise TerminalError(409, "Terminal session is closed")
         seq = payload["seq"]
@@ -251,19 +287,19 @@ class TerminalRegistry:
         self._condition.notify_all()
         return {"accepted": True, "next_seq": seq}, True
 
-    def input(self, server_id: str, session_id: str, owner_hash: str, seq: int, data: str):
+    def input(self, server_id: str, session_id: str, owner_hash: str, seq: int, data: str) -> tuple[FrameAccepted, bool]:
         with self._condition:
             item = self._item(server_id, session_id, owner_hash)
             return self._enqueue_control(item, {"seq": seq, "type": "input", "data": data})
 
     def resize(self, server_id: str, session_id: str, owner_hash: str,
-               seq: int, cols: int, rows: int):
+               seq: int, cols: int, rows: int) -> tuple[FrameAccepted, bool]:
         with self._condition:
             item = self._item(server_id, session_id, owner_hash)
             return self._enqueue_control(item, {"seq": seq, "type": "resize", "cols": cols, "rows": rows})
 
     def controls(self, server_id: str, session_id: str, after: int,
-                 still_allowed) -> dict:
+                 still_allowed: Callable[[str], bool]) -> TerminalEvents:
         deadline = time.monotonic() + 15
         with self._condition:
             if session_id in self._agent_waiting or self._waiter_count() >= self.MAX_WAITERS:
@@ -290,7 +326,7 @@ class TerminalRegistry:
             finally:
                 self._agent_waiting.discard(session_id)
 
-    def output(self, server_id: str, session_id: str, seq: int, data: str) -> tuple[dict, bool]:
+    def output(self, server_id: str, session_id: str, seq: int, data: str) -> tuple[FrameAccepted, bool]:
         raw = decode_frame(data)
         with self._condition:
             item = self._item(server_id, session_id)
@@ -316,7 +352,7 @@ class TerminalRegistry:
             return {"accepted": True, "next_seq": seq}, True
 
     def events(self, server_id: str, session_id: str, owner_hash: str,
-               after: int, still_allowed) -> dict:
+               after: int, still_allowed: Callable[[str], bool]) -> TerminalEvents:
         deadline = time.monotonic() + 15
         with self._condition:
             if session_id in self._browser_waiting or self._waiter_count() >= self.MAX_WAITERS:
@@ -353,7 +389,7 @@ class TerminalRegistry:
             finally:
                 self._browser_waiting.discard(session_id)
 
-    def exit(self, server_id: str, session_id: str, exit_code: int | None) -> dict:
+    def exit(self, server_id: str, session_id: str, exit_code: int | None) -> dict[str, object]:
         with self._condition:
             item = self._item(server_id, session_id)
             if exit_code is not None and (type(exit_code) is not int or not -255 <= exit_code <= 255):

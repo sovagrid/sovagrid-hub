@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import hashlib
 import json
 import math
@@ -34,27 +35,31 @@ from .constants import (
     ROOT_INODE_ALERT_KIND,
 )
 from .errors import InodeSettingsConflict, MonitoringSettingsConflict, PressureSettingsConflict
+from .context import StoreContext
+from ..settings_types import MonitoringSettings
+from ..alert_types import (ContainerSettings, ContainerEvidence, FilesystemSettings, FilesystemEvidence, FilesystemRule, PressureSettings, InodeSettings)
+from typing import cast
 
 
-class MonitoringSettingsStore:
+class MonitoringSettingsStore(StoreContext):
     """Monitoring thresholds and opt-in per-server alert rules.
 
     Composed by Store; uses its connection and authorization helpers.
     Methods keep their write transactions local to the owning operation.
     """
 
-    def _monitoring_settings(self, db) -> dict:
+    def _monitoring_settings(self, db: sqlite3.Connection) -> MonitoringSettings:
         row = db.execute("SELECT * FROM monitoring_settings WHERE singleton=1").fetchone()
         if row is not None:
-            return {key: row[key] for key in ("high_cpu", "high_memory", "high_disk", "offline_seconds", "trigger_minutes", "revision")}
+            return cast(MonitoringSettings, {key: row[key] for key in ("high_cpu", "high_memory", "high_disk", "offline_seconds", "trigger_minutes", "revision")})
         # A missing row preserves command-line defaults until the first UI save.
-        return {**self.thresholds, "offline_seconds": self.offline_seconds, "trigger_minutes": 0, "revision": 0}
+        return cast(MonitoringSettings, {**self.thresholds, "offline_seconds": self.offline_seconds, "trigger_minutes": 0, "revision": 0})
 
-    def monitoring_settings(self) -> dict:
+    def monitoring_settings(self) -> MonitoringSettings:
         with self.connection() as db:
             return self._monitoring_settings(db)
 
-    def save_monitoring_settings(self, payload: object, *, session_token: str | None = None) -> dict:
+    def save_monitoring_settings(self, payload: object, *, session_token: str | None = None) -> MonitoringSettings:
         fields = {"high_cpu", "high_memory", "high_disk", "offline_seconds", "trigger_minutes", "revision"}
         if not isinstance(payload, dict) or set(payload) not in (fields, fields - {"trigger_minutes"}):
             raise ValueError("Expected high_cpu, high_memory, high_disk, offline_seconds, optional trigger_minutes and revision")
@@ -90,13 +95,13 @@ class MonitoringSettingsStore:
                     offline_seconds=excluded.offline_seconds, trigger_minutes=excluded.trigger_minutes,
                     revision=excluded.revision""",
                        (values["high_cpu"], values["high_memory"], values["high_disk"], offline, trigger, next_revision))
-            result = {**values, "offline_seconds": offline, "trigger_minutes": trigger, "revision": next_revision}
+            result = cast(MonitoringSettings, {**values, "offline_seconds": offline, "trigger_minutes": trigger, "revision": next_revision})
             self._audit_account(db, identity, "monitoring_settings_changed", details={
                 "previous": current, "current": result})
             return result
 
     @staticmethod
-    def _pressure_settings(db) -> dict:
+    def _pressure_settings(db: sqlite3.Connection) -> PressureSettings:
         row = db.execute("SELECT * FROM pressure_alert_settings WHERE singleton=1").fetchone()
         if row is None:
             return {"thresholds": {kind: None for kind in PRESSURE_ALERT_FIELDS},
@@ -105,12 +110,12 @@ class MonitoringSettingsStore:
         return {"thresholds": thresholds, "hold_seconds": row["hold_seconds"],
                 "revision": row["revision"]}
 
-    def pressure_settings(self) -> dict:
+    def pressure_settings(self) -> PressureSettings:
         with self.connection() as db:
             return self._pressure_settings(db)
 
     @staticmethod
-    def _container_alert_settings(db, server_id: str) -> dict:
+    def _container_alert_settings(db: sqlite3.Connection, server_id: str) -> ContainerSettings:
         row = db.execute("""SELECT rules_json,hold_seconds,revision,last_observed_at
                             FROM container_alert_settings WHERE server_id=?""",
                          (server_id,)).fetchone()
@@ -121,7 +126,7 @@ class MonitoringSettingsStore:
                 "rules": json.loads(row["rules_json"]),
                 "last_observed_at": row["last_observed_at"]}
 
-    def _container_alert_evidence(self, db, server_id: str, now: int) -> dict:
+    def _container_alert_evidence(self, db: sqlite3.Connection, server_id: str, now: int) -> ContainerEvidence:
         server = db.execute("SELECT last_seen FROM servers WHERE id=?", (server_id,)).fetchone()
         if server is None:
             raise KeyError("Server not found")
@@ -135,7 +140,7 @@ class MonitoringSettingsStore:
             snapshot, metric_collected_at=row["collected_at"] if row else 0,
             received_at=server["last_seen"] or 0, now=now)
 
-    def _container_alert_public(self, db, server_id: str, now: int) -> dict:
+    def _container_alert_public(self, db: sqlite3.Connection, server_id: str, now: int) -> dict[str, object]:
         settings = self._container_alert_settings(db, server_id)
         source = self._container_alert_evidence(db, server_id, now)
         return {"revision": settings["revision"], "hold_seconds": settings["hold_seconds"],
@@ -145,7 +150,7 @@ class MonitoringSettingsStore:
                                  for rule in settings["rules"]]}
 
     def container_alert_settings(self, server_id: str, *, session_token: str | None = None,
-                                 now: int | None = None) -> dict:
+                                 now: int | None = None) -> dict[str, object]:
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             self._require_server_session(db, session_token, server_id, "viewer")
@@ -153,7 +158,7 @@ class MonitoringSettingsStore:
 
     def save_container_alert_settings(self, server_id: str, payload: object, *,
                                       session_token: str | None = None,
-                                      now: int | None = None) -> dict:
+                                      now: int | None = None) -> dict[str, object]:
         revision, hold, rules = validate_container_alert_settings(payload)
         now = int(time.time()) if now is None else now
         with self.connection() as db:
@@ -197,7 +202,7 @@ class MonitoringSettingsStore:
             return self._container_alert_public(db, server_id, now)
 
     @staticmethod
-    def _filesystem_alert_settings(db, server_id: str) -> dict:
+    def _filesystem_alert_settings(db: sqlite3.Connection, server_id: str) -> FilesystemSettings:
         row = db.execute("""SELECT rules_json,hold_seconds,revision,last_observed_at
                             FROM filesystem_alert_settings WHERE server_id=?""",
                          (server_id,)).fetchone()
@@ -209,7 +214,7 @@ class MonitoringSettingsStore:
                 "last_observed_at": row["last_observed_at"]}
 
     @staticmethod
-    def _filesystem_alert_evidence(db, server_id: str, now: int) -> dict:
+    def _filesystem_alert_evidence(db: sqlite3.Connection, server_id: str, now: int) -> FilesystemEvidence:
         row = db.execute("""SELECT collected_at,received_at,details_json FROM metrics
                             WHERE server_id=? ORDER BY collected_at DESC,id DESC LIMIT 1""",
                          (server_id,)).fetchone()
@@ -219,7 +224,7 @@ class MonitoringSettingsStore:
                                          observed_at=row["collected_at"],
                                          received_at=row["received_at"], now=now)
 
-    def _filesystem_alert_public(self, db, server_id: str, now: int) -> dict:
+    def _filesystem_alert_public(self, db: sqlite3.Connection, server_id: str, now: int) -> dict[str, object]:
         settings = self._filesystem_alert_settings(db, server_id)
         source = self._filesystem_alert_evidence(db, server_id, now)
         return {"server_id": server_id, "revision": settings["revision"], "hold_seconds": settings["hold_seconds"],
@@ -230,7 +235,7 @@ class MonitoringSettingsStore:
                                  for rule in settings["rules"]]}
 
     def filesystem_alert_settings(self, server_id: str, *, session_token: str | None = None,
-                                  now: int | None = None) -> dict:
+                                  now: int | None = None) -> dict[str, object]:
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             self._require_server_session(db, session_token, server_id, "viewer")
@@ -240,7 +245,7 @@ class MonitoringSettingsStore:
 
     def save_filesystem_alert_settings(self, server_id: str, payload: object, *,
                                        session_token: str | None = None,
-                                       now: int | None = None) -> dict:
+                                       now: int | None = None) -> dict[str, object]:
         revision, hold, rules = validate_filesystem_alert_settings(payload)
         now = int(time.time()) if now is None else now
         with self.connection() as db:
@@ -251,7 +256,8 @@ class MonitoringSettingsStore:
             current = self._filesystem_alert_settings(db, server_id)
             if current["revision"] != revision:
                 raise FilesystemAlertConflict()
-            key = lambda rule: (rule["mountpoint"], rule["metric"])
+            def key(rule: FilesystemRule) -> tuple[str, str]:
+                return rule["mountpoint"], rule["metric"]
             old_rules = {key(rule): rule for rule in current["rules"]}
             new_rules = {key(rule): rule for rule in rules}
             newly_selected = set(new_rules) - set(old_rules)
@@ -284,14 +290,14 @@ class MonitoringSettingsStore:
                                 now=now)
             return self._filesystem_alert_public(db, server_id, now)
 
-    def save_pressure_settings(self, payload: object, *, session_token: str | None = None) -> dict:
+    def save_pressure_settings(self, payload: object, *, session_token: str | None = None) -> PressureSettings:
         """CAS policy for optional pressure alerts, separate from legacy rules."""
         if not isinstance(payload, dict) or set(payload) != {"thresholds", "hold_seconds", "revision"}:
             raise ValueError("Expected thresholds, hold_seconds and revision")
         supplied = payload["thresholds"]
         if not isinstance(supplied, dict) or set(supplied) != set(PRESSURE_ALERT_FIELDS):
             raise ValueError("Expected all supported pressure thresholds")
-        thresholds = {}
+        thresholds: dict[str, float | None] = {}
         for kind, value in supplied.items():
             if value is None:
                 thresholds[kind] = None
@@ -318,7 +324,7 @@ class MonitoringSettingsStore:
             current = self._pressure_settings(db)
             if current["revision"] != revision:
                 raise PressureSettingsConflict()
-            result = {"thresholds": thresholds, "hold_seconds": hold,
+            result: PressureSettings = {"thresholds": thresholds, "hold_seconds": hold,
                       "revision": revision + 1}
             db.execute("""INSERT INTO pressure_alert_settings
                           (singleton, thresholds_json, hold_seconds, revision)
@@ -356,7 +362,7 @@ class MonitoringSettingsStore:
             return result
 
     @staticmethod
-    def _inode_settings(db) -> dict:
+    def _inode_settings(db: sqlite3.Connection) -> InodeSettings:
         row = db.execute("SELECT * FROM root_inode_alert_settings WHERE singleton=1").fetchone()
         if row is None:
             return {"threshold_percent": None,
@@ -364,11 +370,11 @@ class MonitoringSettingsStore:
         return {"threshold_percent": row["threshold_percent"],
                 "hold_seconds": row["hold_seconds"], "revision": row["revision"]}
 
-    def inode_settings(self) -> dict:
+    def inode_settings(self) -> InodeSettings:
         with self.connection() as db:
             return self._inode_settings(db)
 
-    def save_inode_settings(self, payload: object, *, session_token: str | None = None) -> dict:
+    def save_inode_settings(self, payload: object, *, session_token: str | None = None) -> InodeSettings:
         """Opt-in, CAS-protected rule independent of old monitoring clients."""
         if not isinstance(payload, dict) or set(payload) != {
                 "threshold_percent", "hold_seconds", "revision"}:
@@ -397,7 +403,7 @@ class MonitoringSettingsStore:
             current = self._inode_settings(db)
             if current["revision"] != revision:
                 raise InodeSettingsConflict()
-            result = {"threshold_percent": threshold, "hold_seconds": hold,
+            result: InodeSettings = {"threshold_percent": threshold, "hold_seconds": hold,
                       "revision": revision + 1}
             db.execute("""INSERT INTO root_inode_alert_settings
                           (singleton, threshold_percent, hold_seconds, revision)

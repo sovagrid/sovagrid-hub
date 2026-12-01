@@ -4,10 +4,13 @@
 
 from __future__ import annotations
 
+import sqlite3
 import hashlib
 import json
 import math
 import posixpath
+
+from .alert_types import FilesystemRule, FilesystemEvidence, FilesystemMeasurement, FilesystemObservation
 
 
 MAX_RULES = 32
@@ -39,7 +42,7 @@ def mountpoint(value: object) -> str:
     return value
 
 
-def validate_settings(payload: object) -> tuple[int, int, list[dict]]:
+def validate_settings(payload: object) -> tuple[int, int, list[FilesystemRule]]:
     if not isinstance(payload, dict) or set(payload) != {"revision", "hold_seconds", "rules"}:
         raise ValueError("Expected revision, hold_seconds and rules")
     revision, hold, rules = payload["revision"], payload["hold_seconds"], payload["rules"]
@@ -49,7 +52,7 @@ def validate_settings(payload: object) -> tuple[int, int, list[dict]]:
         raise ValueError("Filesystem alert hold must be 0–86400 seconds")
     if not isinstance(rules, list) or len(rules) > MAX_RULES:
         raise ValueError("At most 32 filesystem alert rules are supported")
-    clean = []
+    clean: list[FilesystemRule] = []
     seen = set()
     for rule in rules:
         if not isinstance(rule, dict) or set(rule) != RULE_FIELDS:
@@ -96,10 +99,10 @@ def _percent(total: object, available: object, reported: object) -> float | None
     return computed
 
 
-def evidence(details: dict | None, *, observed_at: int | None,
-             received_at: int, now: int) -> dict:
+def evidence(details: object, *, observed_at: int | None,
+             received_at: int, now: int) -> FilesystemEvidence:
     """Use Hub receipt freshness; Agent and Hub clocks may differ by minutes."""
-    result = {"source_status": "unavailable", "observed_at": observed_at,
+    result: FilesystemEvidence = {"source_status": "unavailable", "observed_at": observed_at,
               "filesystems": [], "measurements": {}}
     if type(received_at) is not int or not 0 <= now - received_at <= FRESH_SECONDS:
         return {**result, "source_status": "stale" if received_at else "unavailable"}
@@ -111,7 +114,7 @@ def evidence(details: dict | None, *, observed_at: int | None,
     if not rows:
         return {**result, "source_status": "partial" if details.get("filesystems_truncated") is True
                 else "unavailable"}
-    clean = []
+    clean: list[FilesystemMeasurement] = []
     values = {}
     seen = set()
     try:
@@ -140,7 +143,7 @@ def evidence(details: dict | None, *, observed_at: int | None,
             "filesystems": [] if clipped else clean, "measurements": values}
 
 
-def observation(rule: dict, source: dict) -> dict:
+def observation(rule: FilesystemRule, source: FilesystemEvidence) -> FilesystemObservation:
     # A clipped list still proves values of rows actually present. Absence
     # never proves recovery, even when an older Agent omitted the clip flag.
     value = source["measurements"].get((rule["mountpoint"], rule["metric"]))
@@ -150,7 +153,7 @@ def observation(rule: dict, source: dict) -> dict:
             "used_percent": value}
 
 
-def migrate(db) -> None:
+def migrate(db: sqlite3.Connection) -> None:
     db.execute("""CREATE TABLE IF NOT EXISTS filesystem_alert_settings (
         server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
         rules_json TEXT NOT NULL, hold_seconds INTEGER NOT NULL,

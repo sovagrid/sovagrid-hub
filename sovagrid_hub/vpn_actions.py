@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import base64
+import binascii
 import re
 import shlex
 
@@ -86,7 +87,7 @@ def build_vpn_command(data: object) -> str:
                 raise ValueError("Invalid encryption public key")
             try:
                 raw_key = base64.urlsafe_b64decode(public_key + "=")
-            except (ValueError, base64.binascii.Error) as exc:
+            except (ValueError, binascii.Error) as exc:
                 raise ValueError("Invalid encryption public key") from exc
             if (len(raw_key) != 65 or raw_key[0] != 4
                     or base64.urlsafe_b64encode(raw_key).decode("ascii").rstrip("=") != public_key):

@@ -154,7 +154,7 @@ def _copy_private(source: Path, destination: Path, uid: int, gid: int,
         raise BackupError("FILE_UNAVAILABLE") from exc
 
 
-def _json_bytes(value: dict) -> bytes:
+def _json_bytes(value: dict[str, object]) -> bytes:
     return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
 
 
@@ -162,7 +162,7 @@ def _sqlite_uri(path: Path, options: str) -> str:
     return "file:" + quote(str(path), safe="/") + "?" + options
 
 
-def _unique(pairs):
+def _unique(pairs: list[tuple[str, object]]):
     value = {}
     for key, item in pairs:
         if key in value:
@@ -198,7 +198,7 @@ def _exchange_directories(left: Path, right: Path) -> None:
         raise BackupError("RESTORE_SWAP_FAILED")
 
 
-def _fingerprint_file(path: Path, uid: int, gid: int, maximum: int) -> dict:
+def _fingerprint_file(path: Path, uid: int, gid: int, maximum: int) -> dict[str, object]:
     """Include inode metadata so a same-content replacement invalidates a review."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -218,8 +218,9 @@ def _fingerprint_file(path: Path, uid: int, gid: int, maximum: int) -> dict:
                 remaining -= len(block)
                 digest.update(block)
             after = os.fstat(fd)
-            fields = lambda value: (value.st_dev, value.st_ino, value.st_size,
-                                    value.st_mtime_ns, value.st_ctime_ns)
+            def fields(value: os.stat_result) -> tuple[int, int, int, int, int]:
+                return (value.st_dev, value.st_ino, value.st_size,
+                        value.st_mtime_ns, value.st_ctime_ns)
             if fields(before) != fields(after):
                 raise BackupError("FILE_CHANGED")
             return {"device": before.st_dev, "inode": before.st_ino,
@@ -233,7 +234,7 @@ def _fingerprint_file(path: Path, uid: int, gid: int, maximum: int) -> dict:
 
 class HubBackups:
     def __init__(self, *, layout: Layout = Layout(), require_root: bool = True,
-                 hub_uid: int | None = None, hub_gid: int | None = None):
+                 hub_uid: int | None = None, hub_gid: int | None = None) -> None:
         self.layout = layout
         self.require_root = require_root
         # The restore orchestrator holds the update lock across Docker stop,
@@ -338,7 +339,7 @@ class HubBackups:
                 raise BackupError("INSUFFICIENT_SPACE")
             output = stage / "hub.sqlite"
             with closing(sqlite3.connect(output)) as copy:
-                def progress(_status, _remaining, total):
+                def progress(_status, _remaining, total) -> None:
                     if total * page_size > MAX_DATABASE_BYTES:
                         raise BackupError("SIZE_LIMIT")
                 db.backup(copy, pages=256, progress=progress, sleep=0.05)
@@ -429,7 +430,7 @@ class HubBackups:
                 raise BackupError("SNAPSHOT_TIMEOUT")
             time.sleep(0.05)
 
-    def create(self, *, identity: str | None = None) -> dict:
+    def create(self, *, identity: str | None = None) -> dict[str, object]:
         # A root broker may reserve the exact result ID before starting a
         # long snapshot. Replaying its request can then inspect the same ID
         # rather than silently creating a second copy after a lost reply.
@@ -512,7 +513,7 @@ class HubBackups:
                     shutil.rmtree(path)
             raise
 
-    def _manifest(self, identity: str, directory: Path) -> dict:
+    def _manifest(self, identity: str, directory: Path) -> dict[str, object]:
         db_size, db_hash = _digest(directory / "hub.sqlite", maximum=MAX_DATABASE_BYTES)
         token = None
         for source in ("managed", "external"):
@@ -526,7 +527,7 @@ class HubBackups:
                 "database": {"size": db_size, "sha256": db_hash},
                 "telegram_token": token}
 
-    def verify(self, identity: str) -> dict:
+    def verify(self, identity: str) -> dict[str, object]:
         self._backups(create=False)
         if not _canonical_id(identity):
             raise BackupError("INVALID_ID")
@@ -586,7 +587,7 @@ class HubBackups:
                 "telegram_token_included": expected_token is not None,
                 "verified": True}
 
-    def list(self) -> dict:
+    def list(self) -> dict[str, object]:
         self._backups(create=False)
         names = sorted((item.name for item in self.layout.backups.iterdir()
                         if _canonical_id(item.name)), reverse=True)
@@ -662,7 +663,7 @@ class HubBackups:
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise BackupError("HUB_STATE_UNAVAILABLE") from exc
 
-    def _source_fingerprint(self) -> dict:
+    def _source_fingerprint(self) -> dict[str, object]:
         self._source()
         source = self._token_source(self.layout.data)
         if source is not None and source[0] == "external":
@@ -681,7 +682,7 @@ class HubBackups:
                                             self.hub_gid, maximum)
         return files
 
-    def _restore_target(self, identity: str) -> tuple[dict, bytes]:
+    def _restore_target(self, identity: str) -> tuple[dict[str, object], bytes]:
         self.verify(identity)
         directory = self.layout.backups / identity
         raw = _read_file(directory / "manifest.json", self.root_uid, self.root_gid,
@@ -697,7 +698,7 @@ class HubBackups:
             raise BackupError("INVALID_ID")
         return self.layout.backups / (".restore-plan-" + identity + ".json")
 
-    def _read_plan(self, identity: str) -> dict:
+    def _read_plan(self, identity: str) -> dict[str, object]:
         raw = _read_file(self._plan_path(identity), self.root_uid, self.root_gid,
                          0o600, MAX_RESTORE_PLAN_BYTES)
         try:
@@ -719,7 +720,7 @@ class HubBackups:
             raise BackupError("INVALID_RESTORE_PLAN")
         return value
 
-    def _write_plan(self, identity: str, value: dict, *, replace: bool) -> None:
+    def _write_plan(self, identity: str, value: dict[str, object], *, replace: bool) -> None:
         raw = _json_bytes(value)
         if len(raw) > MAX_RESTORE_PLAN_BYTES:
             raise BackupError("INVALID_RESTORE_PLAN")
@@ -742,7 +743,7 @@ class HubBackups:
             if replace and temporary.exists():
                 temporary.unlink()
 
-    def plan_restore(self, target_id: str) -> dict:
+    def plan_restore(self, target_id: str) -> dict[str, object]:
         """Make an offline safety snapshot and bind review to exact source inodes."""
         with self._restore_lock():
             self._require_offline()
@@ -767,7 +768,7 @@ class HubBackups:
                     "telegram_token_included": target["telegram_token"] is not None,
                     "hub_must_remain_stopped": True}
 
-    def _checked_plan(self, plan_id: str) -> tuple[dict, dict]:
+    def _checked_plan(self, plan_id: str) -> tuple[dict[str, object], dict[str, object]]:
         self._backups(create=False)
         plan = self._read_plan(plan_id)
         self.verify(plan["safety_id"])
@@ -779,11 +780,11 @@ class HubBackups:
         self._require_compatible_terminal_policy(plan["safety_id"], target)
         return plan, target
 
-    def _require_compatible_terminal_policy(self, safety_id: str, target: dict) -> None:
+    def _require_compatible_terminal_policy(self, safety_id: str, target: dict[str, object]) -> None:
         if target["format"] == 1 and _backup_format(self.layout.backups / safety_id / "hub.sqlite") == 2:
             raise BackupError("TERMINAL_POLICY_RESTORE_UNSUPPORTED")
 
-    def _require_compatible_token(self, target_id: str, target: dict) -> None:
+    def _require_compatible_token(self, target_id: str, target: dict[str, object]) -> None:
         if target["telegram_token"] is None:
             return
         current = self._token_source(self.layout.data)
@@ -796,7 +797,7 @@ class HubBackups:
             raise BackupError("TOKEN_CHANGE_RESTORE_UNSUPPORTED")
 
     def _neutralize_restored_work(self, stage: Path, safety_id: str,
-                                   target: dict) -> None:
+                                   target: dict[str, object]) -> None:
         """Prevent restored jobs, approvals, sessions and alerts from replaying."""
         db_path = stage / "hub.sqlite"
         now = int(time.time())
@@ -882,7 +883,7 @@ class HubBackups:
                                 self.hub_gid, 0o600, MAX_TOKEN_BYTES))
         _check_token_database(db_path, token_raw)
 
-    def _copy_restore_target(self, plan_id: str, plan: dict, target: dict) -> tuple[Path, dict]:
+    def _copy_restore_target(self, plan_id: str, plan: dict[str, object], target: dict[str, object]) -> tuple[Path, dict[str, object]]:
         stage = self.layout.parent / (".restore-" + plan_id)
         if stage.exists() or stage.is_symlink():
             raise BackupError("RESTORE_RECOVERY_EXISTS")
@@ -916,7 +917,7 @@ class HubBackups:
             shutil.rmtree(stage)
             raise
 
-    def _matches_target(self, directory: Path, target: dict) -> None:
+    def _matches_target(self, directory: Path, target: dict[str, object]) -> None:
         _directory(directory, self.hub_uid, self.hub_gid, 0o700)
         expected = {"hub.sqlite"}
         token = target["telegram_token"]
@@ -941,7 +942,7 @@ class HubBackups:
         _check_database(database)
         _check_token_database(database, token_raw)
 
-    def apply_restore(self, plan_id: str) -> dict:
+    def apply_restore(self, plan_id: str) -> dict[str, object]:
         """Exchange a stopped Hub's whole data directory; retain old data for undo."""
         with self._restore_lock():
             self._require_offline()
@@ -980,7 +981,7 @@ class HubBackups:
                     "safety_id": plan["safety_id"], "recovery_directory": str(stage),
                     "hub_must_remain_stopped": True, "restored": True}
 
-    def _fingerprint_directory(self, directory: Path) -> dict:
+    def _fingerprint_directory(self, directory: Path) -> dict[str, object]:
         _directory(directory, self.hub_uid, self.hub_gid, 0o700)
         names = {item.name for item in directory.iterdir()}
         if not names <= {"hub.sqlite", "hub.sqlite-wal", "hub.sqlite-shm",
@@ -991,7 +992,7 @@ class HubBackups:
                                         "telegram-bot-token" else MAX_DATABASE_BYTES)
                 for name in sorted(names)}
 
-    def undo_restore(self, plan_id: str) -> dict:
+    def undo_restore(self, plan_id: str) -> dict[str, object]:
         """Undo only an untouched, still-offline restore using its retained dir."""
         with self._restore_lock():
             self._require_offline()
@@ -1029,7 +1030,7 @@ class HubBackups:
                     "cleanup_pending": cleanup_pending,
                     "hub_must_remain_stopped": True}
 
-    def finalize_restore(self, plan_id: str) -> dict:
+    def finalize_restore(self, plan_id: str) -> dict[str, object]:
         """Discard retained old files after an independently confirmed restart."""
         with self._restore_lock():
             plan, _target = self._checked_plan(plan_id)
@@ -1059,7 +1060,7 @@ def _canonical_id(value: object) -> bool:
         return False
 
 
-def _delete_mfa_ephemera(db) -> None:
+def _delete_mfa_ephemera(db: sqlite3.Connection) -> None:
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     for name in EPHEMERAL_TABLES:
         if name in tables:

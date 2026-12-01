@@ -7,6 +7,13 @@ from __future__ import annotations
 import json
 import hashlib
 import time
+from typing import TypedDict
+
+
+class ProcessPageOptions(TypedDict):
+    after_pid: int
+    limit: int
+    filter: str
 
 MARKER = "/usr/local/bin/sovagrid-process-inventory"
 MAX_PAGE = 32
@@ -14,7 +21,7 @@ MAX_PID = 2**31 - 1
 MAX_RSS = 2**63 - 1
 
 
-def request_parameters(value: object) -> dict:
+def request_parameters(value: object) -> ProcessPageOptions:
     if not isinstance(value, dict) or set(value) - {"after_pid", "limit", "filter"}:
         raise ValueError("Expected process page options")
     after_pid = value.get("after_pid", 0)
@@ -35,8 +42,8 @@ def build_process_command(value: object) -> str:
     return f"{MARKER} list {params['after_pid']} {params['limit']} {encoded}"
 
 
-def _unique_object(pairs):
-    value = {}
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    value: dict[str, object] = {}
     for key, item in pairs:
         if key in value:
             raise ValueError("Duplicate process inventory field")

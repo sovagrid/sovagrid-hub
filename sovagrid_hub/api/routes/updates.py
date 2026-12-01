@@ -5,14 +5,16 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, SplitResult
+from ..context import HandlerContext
 from ...backup_client import BackupClientError
 from ...external_agent_operations import canonical_id as external_operation_id
 from ..constants import BUNDLE_MANIFEST_SHA256
 
 
-class UpdateRoutes:
-    def _get_updates(self, url) -> bool:
+
+class UpdateRoutes(HandlerContext):
+    def _get_updates(self, url: SplitResult) -> bool:
         if url.path == "/api/v1/release-feed":
             if not self._admin():
                 return True
@@ -76,7 +78,7 @@ class UpdateRoutes:
             return True
         return False
 
-    def _post_updates(self, path) -> bool:
+    def _post_updates(self, path: str) -> bool:
         if path in ("/api/v1/external-agent-update/preview",
                     "/api/v1/external-agent-update/preflight",
                     "/api/v1/external-agent-update/apply"):

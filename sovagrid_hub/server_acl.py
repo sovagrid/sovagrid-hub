@@ -8,16 +8,20 @@ unlisted servers.  The account or binding role always caps a grant's role.
 
 from __future__ import annotations
 
+import sqlite3
 import time
+from typing import cast, overload
 
-from .auth import AuthenticationError, AuthorizationError, ROLES
+from .auth import AuthorizationError, ROLES
+from .persistence.context import StoreContext
+from .access_types import AccessKey, AccessMode, AccessPolicy, AccessPolicyChange, AccessSummary, ServerGrant
 
 
 class AccessConflict(Exception):
     """A server access policy changed after the caller read its revision."""
 
 
-def migrate_server_acl(db):
+def migrate_server_acl(db: sqlite3.Connection) -> None:
     # Called within Store.migrate's BEGIN IMMEDIATE (and initialize's schema
     # transaction).  No backfill is needed: absent policies preserve access.
     db.execute("""CREATE TABLE IF NOT EXISTS user_server_policies (
@@ -47,47 +51,47 @@ def migrate_server_acl(db):
     )""")
 
 
-class ServerACLStore:
+class ServerACLStore(StoreContext):
     """Mixin using Store.connection, session helpers and audit."""
 
     @staticmethod
-    def _policy(db, kind, key):
+    def _policy(db: sqlite3.Connection, kind: str, key: AccessKey) -> sqlite3.Row | None:
         if kind == "user":
-            return db.execute("SELECT mode,revision FROM user_server_policies WHERE user_id=?", key).fetchone()
-        return db.execute("SELECT mode,revision FROM bot_server_policies WHERE user_id=? AND chat_id=?", key).fetchone()
+            return cast(sqlite3.Row | None, db.execute("SELECT mode,revision FROM user_server_policies WHERE user_id=?", key).fetchone())
+        return cast(sqlite3.Row | None, db.execute("SELECT mode,revision FROM bot_server_policies WHERE user_id=? AND chat_id=?", key).fetchone())
 
     @classmethod
-    def _effective_user_role(cls, db, identity, server_id):
+    def _effective_user_role(cls, db: sqlite3.Connection, identity: sqlite3.Row | None, server_id: str) -> str | None:
         """Return the role actually available on one server for this session."""
         if identity is None:  # trusted local CLI
             return "admin"
         policy = cls._policy(db, "user", (identity["id"],))
         if policy is None or policy["mode"] == "all":
-            return identity["role"]
+            return cast(str, identity["role"])
         grant = db.execute("SELECT role FROM user_server_grants WHERE user_id=? AND server_id=?",
                            (identity["id"], server_id)).fetchone()
         if grant is None:
             return None
-        return min((identity["role"], grant["role"]), key=lambda role: ROLES[role])
+        return cast(str, min((identity["role"], grant["role"]), key=lambda role: ROLES[role]))
 
     @classmethod
-    def _effective_bot_role(cls, db, user_id, chat_id, server_id):
+    def _effective_bot_role(cls, db: sqlite3.Connection, user_id: int, chat_id: int, server_id: str) -> str | None:
         binding = db.execute("SELECT role FROM bot_users WHERE user_id=? AND chat_id=?",
                              (user_id, chat_id)).fetchone()
         if binding is None:
             return None
         policy = cls._policy(db, "bot", (user_id, chat_id))
         if policy is None or policy["mode"] == "all":
-            return binding["role"]
+            return cast(str, binding["role"])
         grant = db.execute("""SELECT role FROM bot_server_grants
                               WHERE user_id=? AND chat_id=? AND server_id=?""",
                            (user_id, chat_id, server_id)).fetchone()
         if grant is None:
             return None
-        return min((binding["role"], grant["role"]), key=lambda role: ROLES[role])
+        return cast(str, min((binding["role"], grant["role"]), key=lambda role: ROLES[role]))
 
     @classmethod
-    def _user_allowed(cls, db, identity, server_id, role="viewer"):
+    def _user_allowed(cls, db: sqlite3.Connection, identity: sqlite3.Row | None, server_id: str, role: str="viewer") -> bool:
         if identity is None:  # trusted local CLI
             return True
         if ROLES[identity["role"]] < ROLES[role]:
@@ -100,7 +104,7 @@ class ServerACLStore:
         return grant is not None and ROLES[grant["role"]] >= ROLES[role]
 
     @classmethod
-    def _bot_allowed(cls, db, user_id, chat_id, server_id, role="viewer"):
+    def _bot_allowed(cls, db: sqlite3.Connection, user_id: int, chat_id: int, server_id: str, role: str="viewer") -> bool:
         binding = db.execute("SELECT role FROM bot_users WHERE user_id=? AND chat_id=?",
                              (user_id, chat_id)).fetchone()
         if binding is None or ROLES[binding["role"]] < ROLES[role]:
@@ -113,15 +117,31 @@ class ServerACLStore:
                            (user_id, chat_id, server_id)).fetchone()
         return grant is not None and ROLES[grant["role"]] >= ROLES[role]
 
+    @overload
     @classmethod
-    def _require_server_session(cls, db, token, server_id, role="viewer", now=None):
+    def _require_server_session(cls, db: sqlite3.Connection, token: str, server_id: str, role: str="viewer", now: int | None=None) -> sqlite3.Row: ...
+
+    @overload
+    @classmethod
+    def _require_server_session(cls, db: sqlite3.Connection, token: None, server_id: str, role: str="viewer", now: int | None=None) -> None: ...
+
+    @classmethod
+    def _require_server_session(cls, db: sqlite3.Connection, token: str | None, server_id: str, role: str="viewer", now: int | None=None) -> sqlite3.Row | None:
         identity = cls._require_role_session(db, token, role, now)
         if not cls._user_allowed(db, identity, server_id, role):
             raise AuthorizationError("Server access denied")
         return identity
 
+    @overload
     @classmethod
-    def _require_unrestricted_admin(cls, db, token):
+    def _require_unrestricted_admin(cls, db: sqlite3.Connection, token: str) -> sqlite3.Row: ...
+
+    @overload
+    @classmethod
+    def _require_unrestricted_admin(cls, db: sqlite3.Connection, token: None) -> None: ...
+
+    @classmethod
+    def _require_unrestricted_admin(cls, db: sqlite3.Connection, token: str | None) -> sqlite3.Row | None:
         identity = cls._require_admin_session(db, token)
         if identity is not None:
             policy = cls._policy(db, "user", (identity["id"],))
@@ -129,12 +149,12 @@ class ServerACLStore:
                 raise AuthorizationError("Unrestricted administrator required")
         return identity
 
-    def server_access_allowed(self, token, server_id, role="viewer"):
+    def server_access_allowed(self, token: str, server_id: str, role: str="viewer") -> bool:
         with self.connection() as db:
             identity = self._session_row(db, token)
             return identity is not None and self._user_allowed(db, identity, server_id, role)
 
-    def unrestricted_admin(self, token):
+    def unrestricted_admin(self, token: str) -> bool:
         with self.connection() as db:
             identity = self._session_row(db, token)
             if identity is None or identity["role"] != "admin":
@@ -142,7 +162,7 @@ class ServerACLStore:
             policy = self._policy(db, "user", (identity["id"],))
             return policy is None or policy["mode"] == "all"
 
-    def session_unrestricted(self, token):
+    def session_unrestricted(self, token: str) -> bool:
         with self.connection() as db:
             identity = self._session_row(db, token)
             if identity is None:
@@ -150,27 +170,27 @@ class ServerACLStore:
             policy = self._policy(db, "user", (identity["id"],))
             return policy is None or policy["mode"] == "all"
 
-    def own_access_summary(self, token):
+    def own_access_summary(self, token: str) -> AccessSummary:
         """Small capability summary for clients; mutations still recheck ACLs."""
         with self.connection() as db:
             identity = self._require_role_session(db, token, "viewer")
             policy = self._policy(db, "user", (identity["id"],))
-            mode = policy["mode"] if policy is not None else "all"
+            mode = cast(AccessMode, policy["mode"] if policy is not None else "all")
             return {"mode": mode, "revision": policy["revision"] if policy is not None else 0,
                     "unrestricted_admin": identity["role"] == "admin" and mode == "all"}
 
-    def bot_server_allowed(self, user_id, chat_id, server_id, role="viewer"):
+    def bot_server_allowed(self, user_id: int, chat_id: int, server_id: str, role: str="viewer") -> bool:
         with self.connection() as db:
             return self._bot_allowed(db, user_id, chat_id, server_id, role)
 
-    def bot_unrestricted(self, user_id, chat_id):
+    def bot_unrestricted(self, user_id: int, chat_id: int) -> bool:
         with self.connection() as db:
             binding = db.execute("SELECT 1 FROM bot_users WHERE user_id=? AND chat_id=?", (user_id, chat_id)).fetchone()
             policy = self._policy(db, "bot", (user_id, chat_id))
             return binding is not None and (policy is None or policy["mode"] == "all")
 
     @classmethod
-    def _visible_server_ids(cls, db, *, identity=None, bot=None, role="viewer"):
+    def _visible_server_ids(cls, db: sqlite3.Connection, *, identity: sqlite3.Row | None=None, bot: tuple[int, int] | None=None, role: str="viewer") -> set[str] | None:
         if identity is None and bot is None:
             return None  # trusted local caller
         if identity is not None:
@@ -182,6 +202,7 @@ class ServerACLStore:
             allowed = [r for r in ROLES if ROLES[r] >= ROLES[role]]
             return {row[0] for row in db.execute("""SELECT server_id FROM user_server_grants
                 WHERE user_id=? AND role IN (""" + ",".join("?" for _ in allowed) + ")", (identity["id"], *allowed))}
+        bot = cast(tuple[int, int], bot)
         user_id, chat_id = bot
         binding = db.execute("SELECT role FROM bot_users WHERE user_id=? AND chat_id=?", bot).fetchone()
         if binding is None or ROLES[binding["role"]] < ROLES[role]:
@@ -193,7 +214,7 @@ class ServerACLStore:
         return {row[0] for row in db.execute("SELECT server_id FROM bot_server_grants WHERE user_id=? AND chat_id=? AND role IN (" + ",".join("?" for _ in allowed) + ")", (user_id, chat_id, *allowed))}
 
     @staticmethod
-    def _validate_policy(payload):
+    def _validate_policy(payload: object) -> tuple[int, AccessMode, list[ServerGrant]]:
         if not isinstance(payload, dict) or set(payload) != {"revision", "mode", "grants"}:
             raise ValueError("Expected revision, mode and grants")
         revision = payload["revision"]
@@ -213,10 +234,10 @@ class ServerACLStore:
                     or grant["server_id"] in seen):
                 raise ValueError("Invalid or repeated server grant")
             seen.add(grant["server_id"])
-        return revision, mode, grants
+        return revision, cast(AccessMode, mode), cast(list[ServerGrant], grants)
 
     @classmethod
-    def _public_policy(cls, db, kind, key):
+    def _public_policy(cls, db: sqlite3.Connection, kind: str, key: AccessKey) -> AccessPolicy:
         policy = cls._policy(db, kind, key)
         if policy is None:
             return {"revision": 0, "mode": "all", "grants": []}
@@ -225,9 +246,9 @@ class ServerACLStore:
         else:
             grants = db.execute("SELECT server_id,role FROM bot_server_grants WHERE user_id=? AND chat_id=? ORDER BY server_id", key)
         return {"revision": policy["revision"], "mode": policy["mode"],
-                "grants": [dict(row) for row in grants]}
+                "grants": [cast(ServerGrant, dict(row)) for row in grants]}
 
-    def server_access_policy(self, kind, key, *, session_token):
+    def server_access_policy(self, kind: str, key: AccessKey, *, session_token: str) -> AccessPolicy | None:
         with self.connection() as db:
             self._require_unrestricted_admin(db, session_token)
             if kind == "user":
@@ -236,7 +257,7 @@ class ServerACLStore:
                 exists = db.execute("SELECT 1 FROM bot_users WHERE user_id=? AND chat_id=?", key).fetchone()
             return self._public_policy(db, kind, key) if exists else None
 
-    def save_server_access_policy(self, kind, key, payload, *, session_token):
+    def save_server_access_policy(self, kind: str, key: AccessKey, payload: object, *, session_token: str) -> AccessPolicyChange | None:
         revision, mode, grants = self._validate_policy(payload)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -291,4 +312,4 @@ class ServerACLStore:
             self._audit_account(db, actor, "server_access_changed", subject_id=str(key[0]),
                                 details={"kind": kind, "mode": mode, "revision": revision + 1,
                                          "grant_count": len(grants)})
-            return self._public_policy(db, kind, key) | {"_revoked_hashes": hashes}
+            return cast(AccessPolicyChange, self._public_policy(db, kind, key) | {"_revoked_hashes": hashes})

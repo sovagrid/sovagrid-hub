@@ -4,14 +4,18 @@
 
 from __future__ import annotations
 
+import sqlite3
+from typing import cast
+from ..notice_types import IncidentRecord, IncidentDelivery
 import time
 import uuid
 
 from ..auth import AuthorizationError
 from .constants import OUTBOX_LEASE_SECONDS, OUTBOX_RETRY_MAX_SECONDS, ROOT_INODE_ALERT_KIND
+from .context import StoreContext
 
 
-class IncidentStore:
+class IncidentStore(StoreContext):
     """Incident state transitions and durable notification delivery.
 
     Composed by Store; uses its connection and authorization helpers.
@@ -19,13 +23,13 @@ class IncidentStore:
     """
 
     @staticmethod
-    def _clear_incident_candidate(db, server_id: str, kind: str) -> None:
+    def _clear_incident_candidate(db: sqlite3.Connection, server_id: str, kind: str) -> None:
         db.execute("DELETE FROM incident_candidates WHERE server_id=? AND kind=?", (server_id, kind))
 
-    def _set_incident(self, db, server_id: str, kind: str, active: bool, now: int,
+    def _set_incident(self, db: sqlite3.Connection, server_id: str, kind: str, active: bool, now: int,
                       value: float | None = None, threshold: float | None = None,
                       trigger_seconds: int = 0, first_seen: int | None = None,
-                      subject: str | None = None) -> dict | None:
+                      subject: str | None = None) -> dict[str, object] | None:
         old = db.execute("SELECT * FROM incidents WHERE server_id=? AND kind=? AND state='firing'", (server_id, kind)).fetchone()
         if active and old is None:
             opened_at = now
@@ -72,10 +76,10 @@ class IncidentStore:
                     "value": value, "threshold": threshold}
         return None
 
-    def _retire_root_inode_alert(self, db, server_id: str, now: int) -> None:
+    def _retire_root_inode_alert(self, db: sqlite3.Connection, server_id: str, now: int) -> None:
         self._retire_incident(db, server_id, ROOT_INODE_ALERT_KIND, now)
 
-    def _retire_incident(self, db, server_id: str, kind: str, now: int,
+    def _retire_incident(self, db: sqlite3.Connection, server_id: str, kind: str, now: int,
                          *, subject: str | None = None) -> None:
         """Close an old rule and discard its undelivered alerts."""
         event = self._set_incident(db, server_id, kind, False, now, subject=subject)
@@ -86,7 +90,7 @@ class IncidentStore:
                       WHERE incident_id=? AND delivered_at IS NULL AND dropped_at IS NULL""",
                    (now, event["id"]))
 
-    def _maintenance_notifications(self, db, events: list[dict], now: int) -> list[dict]:
+    def _maintenance_notifications(self, db: sqlite3.Connection, events: list[dict[str, object]], now: int) -> list[dict[str, object]]:
         """Choose alerts in the same write transaction as incident/window changes.
 
         The pending row means a firing incident needs one reminder once no window
@@ -139,7 +143,7 @@ class IncidentStore:
         return notifications
 
     @staticmethod
-    def _queue_incident_notifications(db, events: list[dict], now: int) -> None:
+    def _queue_incident_notifications(db: sqlite3.Connection, events: list[dict[str, object]], now: int) -> None:
         """Persist one event per currently bound private chat in the incident transaction."""
         for event in events:
             event_type = ("recovery" if event["state"] == "resolved" else
@@ -163,7 +167,7 @@ class IncidentStore:
                      event["at"], event["value"], now))
 
     @staticmethod
-    def _alert_delivery_allowed(db, event: dict, now: int) -> bool:
+    def _alert_delivery_allowed(db: sqlite3.Connection, event: dict[str, object], now: int) -> bool:
         at = event["at"]
         active = db.execute("""SELECT 1 FROM maintenance_windows WHERE server_id=?
                                    AND cancelled_at IS NULL AND starts_at<=? AND ends_at>?""",
@@ -187,14 +191,14 @@ class IncidentStore:
             return current is not None and current["state"] == "firing"
         return True
 
-    def alert_delivery_allowed(self, event: dict, now: int | None = None) -> bool:
+    def alert_delivery_allowed(self, event: dict[str, object], now: int | None = None) -> bool:
         """Drop alerts still queued when maintenance starts before Telegram sends them."""
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             return self._alert_delivery_allowed(db, event, now)
 
     @staticmethod
-    def _outbox_event(row) -> dict:
+    def _outbox_event(row: sqlite3.Row) -> dict[str, object]:
         reminder = row["event_type"] == "reminder"
         return {"id": row["incident_id"], "server_id": row["server_id"],
                 "at": row["event_at"], "state": "resolved" if row["event_type"] == "recovery" else "firing",
@@ -202,7 +206,7 @@ class IncidentStore:
                 "maintenance_window_id": row["source_window_id"] if reminder else None}
 
     @staticmethod
-    def _drop_outbox_chain(db, row, now: int) -> None:
+    def _drop_outbox_chain(db: sqlite3.Connection, row: sqlite3.Row, now: int) -> None:
         # A recovery without its predecessor is misleading. Cancel all later
         # pending transitions for this incident and private chat as well.
         db.execute("""UPDATE incident_outbox SET dropped_at=?, lease_until=NULL
@@ -211,7 +215,7 @@ class IncidentStore:
                    (now, row["incident_id"], row["chat_id"], row["id"]))
 
     @staticmethod
-    def _drop_disallowed_outbox_event(db, row, now: int) -> None:
+    def _drop_disallowed_outbox_event(db: sqlite3.Connection, row: sqlite3.Row, now: int) -> None:
         # A reminder becomes unnecessary when the incident recovers before it
         # is sent. A chat that already received an alert still needs recovery;
         # a chat with no delivered predecessor must remain silent.
@@ -230,7 +234,7 @@ class IncidentStore:
         else:
             IncidentStore._drop_outbox_chain(db, row, now)
 
-    def claim_incident_outbox(self, now: int | None = None) -> dict | None:
+    def claim_incident_outbox(self, now: int | None = None) -> IncidentDelivery | None:
         """Lease the oldest due transition whose predecessor has finished."""
         now = int(time.time()) if now is None else now
         with self.connection() as db:
@@ -260,7 +264,7 @@ class IncidentStore:
                 lease_generation = row["lease_generation"] + 1
                 db.execute("UPDATE incident_outbox SET lease_generation=?, lease_until=? WHERE id=?",
                            (lease_generation, now + OUTBOX_LEASE_SECONDS, row["id"]))
-                return {**dict(row), "lease_generation": lease_generation, "lease_until": now + OUTBOX_LEASE_SECONDS}
+                return cast(IncidentDelivery, {**dict(row), "lease_generation": lease_generation, "lease_until": now + OUTBOX_LEASE_SECONDS})
             return None
 
     def incident_outbox_send_allowed(self, row_id: int, lease_generation: int, now: int | None = None) -> bool:
@@ -317,8 +321,8 @@ class IncidentStore:
 
     def incident_outbox_pending_count(self) -> int:
         with self.connection() as db:
-            return db.execute("""SELECT COUNT(*) FROM incident_outbox
-                WHERE delivered_at IS NULL AND dropped_at IS NULL""").fetchone()[0]
+            return int(db.execute("""SELECT COUNT(*) FROM incident_outbox
+                WHERE delivered_at IS NULL AND dropped_at IS NULL""").fetchone()[0])
 
     def prune_incident_outbox(self, now: int | None = None, retention_days: int = 30) -> int:
         now = int(time.time()) if now is None else now
@@ -329,7 +333,7 @@ class IncidentStore:
                 WHERE i.state='resolved' AND (o.delivered_at<? OR o.dropped_at<?))""",
                               (cutoff, cutoff)).rowcount
 
-    def sweep_offline(self, now: int | None = None) -> list[dict]:
+    def sweep_offline(self, now: int | None = None) -> list[dict[str, object]]:
         now = int(time.time()) if now is None else now
         events = []
         with self.connection() as db:
@@ -347,9 +351,9 @@ class IncidentStore:
                     events.append(event)
             return self._maintenance_notifications(db, events, now)
 
-    def incidents(self, limit: int = 100, state: str | None = None, *, session_token=None, bot=None) -> list[dict]:
+    def incidents(self, limit: int = 100, state: str | None = None, *, session_token: str | None = None, bot: tuple[int, int] | None = None) -> list[IncidentRecord]:
         query = "SELECT i.*, s.name AS server_name FROM incidents i JOIN servers s ON s.id=i.server_id"
-        args = []
+        args: list[str | int] = []
         if state is not None:
             query += " WHERE i.state=?"
             args.append(state)
@@ -365,9 +369,9 @@ class IncidentStore:
             query += " ORDER BY i.updated_at DESC, i.id DESC LIMIT ?"
             args.append(limit)
             rows = db.execute(query, args).fetchall()
-        return [dict(row) for row in rows]
+        return [cast(IncidentRecord, dict(row)) for row in rows]
 
-    def acknowledge(self, incident_id: str, now: int | None = None, actor: str = "local-cli", *, session_token: str | None = None, bot=None) -> dict | None:
+    def acknowledge(self, incident_id: str, now: int | None = None, actor: str = "local-cli", *, session_token: str | None = None, bot: tuple[int, int] | None = None) -> dict[str, object] | None:
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")

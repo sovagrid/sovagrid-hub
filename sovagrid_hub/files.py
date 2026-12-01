@@ -9,12 +9,76 @@ bytes are written to SQLite, the audit log, or a general remote-command job.
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
 import re
 import threading
 import time
 import uuid
+from typing import Callable, Mapping, TypeGuard, TypedDict, cast
+
+
+class FileRequestFields(TypedDict):
+    action: str
+
+
+class FileRequest(FileRequestFields, total=False):
+    root: str
+    path: str
+    etag: str | None
+    content: str
+    offset: int
+    size: int
+    sha256: str
+    upload_id: str
+
+
+class FileEntry(TypedDict):
+    name: str
+    kind: str
+    size: int | None
+
+
+class FileResult(TypedDict, total=False):
+    roots: list[str]
+    entries: list[FileEntry]
+    truncated: bool
+    content: str
+    etag: str
+    size: int
+    sha256: str
+    offset: int
+    upload_id: str
+    received: int
+    cancelled: bool
+    code: str
+
+
+class FileOperation(TypedDict):
+    id: str
+    server_id: str
+    owner: str
+    key: str
+    request: FileRequest
+    request_digest: str
+    state: str
+    result: FileResult | None
+    created: float
+
+
+class FileSummary(TypedDict):
+    id: str
+    state: str
+
+
+class FileStatus(FileSummary):
+    result: FileResult | None
+
+
+class FileLaunch(TypedDict):
+    id: str
+    request: FileRequest
 
 MAX_CONTENT = 8192
 MAX_BINARY_BYTES = 4 * 1024 * 1024
@@ -32,12 +96,12 @@ _CODES = {"disabled", "invalid_request", "invalid_path", "unknown_root", "invali
 
 
 class FileRelayError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str) -> None:
         self.status = status
         super().__init__(message)
 
 
-def _path(value) -> bool:
+def _path(value: object) -> TypeGuard[str]:
     if not isinstance(value, str) or "\x00" in value or "\\" in value:
         return False
     try:
@@ -55,13 +119,13 @@ def _path(value) -> bool:
         return False
 
 
-def _content(value):
+def _content(value: object) -> bytes:
     if not isinstance(value, str) or len(value) > 10923 or not _ENCODED.fullmatch(value):
         raise FileRelayError(400, "Invalid file content")
     try:
         raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
         text = raw.decode("utf-8")
-    except (ValueError, UnicodeDecodeError, base64.binascii.Error) as exc:
+    except (ValueError, UnicodeDecodeError, binascii.Error) as exc:
         raise FileRelayError(400, "Invalid file content") from exc
     if (len(raw) > MAX_CONTENT or "\x00" in text
             or base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") != value):
@@ -69,31 +133,31 @@ def _content(value):
     return raw
 
 
-def _binary_content(value):
+def _binary_content(value: object) -> bytes:
     if not isinstance(value, str) or len(value) > 87382 or not _ENCODED.fullmatch(value):
         raise FileRelayError(400, "Invalid binary content")
     try:
         raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-    except (ValueError, base64.binascii.Error) as exc:
+    except (ValueError, binascii.Error) as exc:
         raise FileRelayError(400, "Invalid binary content") from exc
     if len(raw) > CHUNK_BYTES or base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") != value:
         raise FileRelayError(400, "Invalid binary content")
     return raw
 
 
-def _canonical_uuid(value):
+def _canonical_uuid(value: object) -> TypeGuard[str]:
     try:
         return isinstance(value, str) and str(uuid.UUID(value)) == value
     except (ValueError, AttributeError):
         return False
 
 
-def validate_request(value):
+def validate_request(value: object) -> FileRequest:
     if not isinstance(value, dict):
         raise FileRelayError(400, "Expected file operation")
     action = value.get("action")
     if action == "roots" and set(value) == {"action"}:
-        return value
+        return cast(FileRequest, value)
     if action not in ("list", "read", "write", "binary_info", "binary_chunk", "upload_begin",
                       "upload_chunk", "upload_commit", "upload_cancel"):
         raise FileRelayError(400, "Invalid file action")
@@ -129,10 +193,10 @@ def validate_request(value):
             if (type(value["offset"]) is not int or value["offset"] < 0
                     or value["offset"] >= MAX_BINARY_BYTES or not _binary_content(value["content"])):
                 raise FileRelayError(400, "Invalid upload chunk")
-    return value
+    return cast(FileRequest, value)
 
 
-def validate_result(action: str, value):
+def validate_result(action: str, value: object) -> FileResult:
     if not isinstance(value, dict):
         raise FileRelayError(400, "Invalid Agent file result")
     if action == "roots":
@@ -196,28 +260,28 @@ def validate_result(action: str, value):
     elif action == "upload_cancel":
         if set(value) != {"cancelled"} or value["cancelled"] is not True:
             raise FileRelayError(400, "Invalid Agent file result")
-    return value
+    return cast(FileResult, value)
 
 
 class FileRegistry:
-    def __init__(self):
+    def __init__(self) -> None:
         self._condition = threading.Condition()
-        self._operations: dict[str, dict] = {}
+        self._operations: dict[str, FileOperation] = {}
         self._next_waiting: set[str] = set()
 
-    def _purge(self):
+    def _purge(self) -> None:
         now = time.monotonic()
         for operation_id, item in list(self._operations.items()):
             if now - item["created"] > TTL_SECONDS:
                 del self._operations[operation_id]
 
     @staticmethod
-    def _forget_write_content(item):
+    def _forget_write_content(item: FileOperation) -> None:
         if item["request"]["action"] in ("write", "upload_chunk"):
-            item["request"] = {key: item["request"][key] for key in ("action", "root", "path")}
+            item["request"] = cast(FileRequest, {key: item["request"][key] for key in ("action", "root", "path")})
 
-    def create(self, server_id: str, owner_hash: str, idempotency_key: str, request: dict):
-        validate_request(request)
+    def create(self, server_id: str, owner_hash: str, idempotency_key: str, request: object) -> tuple[FileSummary, bool]:
+        request = validate_request(request)
         digest = hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=True,
                                           separators=(",", ":")).encode("utf-8")).hexdigest()
         try:
@@ -243,7 +307,7 @@ class FileRegistry:
             self._condition.notify_all()
             return {"id": operation_id, "state": "queued"}, True
 
-    def next_agent(self, server_id: str, allowed):
+    def next_agent(self, server_id: str, allowed: Callable[[str], bool]) -> FileLaunch | None:
         deadline = time.monotonic() + 8
         with self._condition:
             if server_id in self._next_waiting or len(self._next_waiting) >= MAX_WAITERS:
@@ -268,7 +332,7 @@ class FileRegistry:
             finally:
                 self._next_waiting.discard(server_id)
 
-    def result(self, server_id: str, operation_id: str, value: dict):
+    def result(self, server_id: str, operation_id: str, value: object) -> FileSummary:
         with self._condition:
             self._purge()
             item = self._operations.get(operation_id)
@@ -294,7 +358,7 @@ class FileRegistry:
             self._condition.notify_all()
             return {"id": operation_id, "state": item["state"]}
 
-    def get(self, server_id: str, operation_id: str, owner_hash: str):
+    def get(self, server_id: str, operation_id: str, owner_hash: str) -> FileStatus:
         with self._condition:
             self._purge()
             item = self._operations.get(operation_id)
@@ -303,28 +367,28 @@ class FileRegistry:
             return {"id": operation_id, "state": item["state"],
                     "result": item["result"] if item["state"] in ("succeeded", "failed") else None}
 
-    def audit_meta(self, server_id: str, operation_id: str):
+    def audit_meta(self, server_id: str, operation_id: str) -> tuple[str, str]:
         with self._condition:
             item = self._operations.get(operation_id)
             if not item or item["server_id"] != server_id:
                 raise FileRelayError(404, "File operation not found")
             return item["request"]["action"], path_digest(item["request"])
 
-    def owner_hash(self, server_id: str, operation_id: str):
+    def owner_hash(self, server_id: str, operation_id: str) -> str:
         with self._condition:
             item = self._operations.get(operation_id)
             if not item or item["server_id"] != server_id:
                 raise FileRelayError(404, "File operation not found")
             return item["owner"]
 
-    def close_operation(self, server_id: str, operation_id: str):
+    def close_operation(self, server_id: str, operation_id: str) -> None:
         with self._condition:
             item = self._operations.get(operation_id)
             if item and item["server_id"] == server_id:
                 del self._operations[operation_id]
                 self._condition.notify_all()
 
-    def close_server(self, server_id: str):
+    def close_server(self, server_id: str) -> None:
         with self._condition:
             self._operations = {key: item for key, item in self._operations.items() if item["server_id"] != server_id}
             self._condition.notify_all()
@@ -337,17 +401,17 @@ class FileRegistry:
                        item["state"] in ("queued", "running")
                        for item in self._operations.values())
 
-    def close_owner(self, owner_hash: str):
+    def close_owner(self, owner_hash: str) -> None:
         with self._condition:
             self._operations = {key: item for key, item in self._operations.items() if item["owner"] != owner_hash}
             self._condition.notify_all()
 
-    def close_all(self):
+    def close_all(self) -> None:
         with self._condition:
             self._operations.clear()
             self._condition.notify_all()
 
 
-def path_digest(request: dict) -> str:
+def path_digest(request: Mapping[str, object]) -> str:
     target = f"{request.get('root', '')}/{request.get('path', '')}".encode("utf-8")
     return hashlib.sha256(target).hexdigest()[:16]

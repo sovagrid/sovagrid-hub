@@ -74,7 +74,7 @@ FEED_STATUS_FIELDS = frozenset(("format", "channel", "enabled", "key_id", "avail
                                "ledger", "state_revision"))
 
 
-def _unique(pairs):
+def _unique(pairs: list[tuple[str, object]]):
     value = {}
     for key, item in pairs:
         if key in value:
@@ -83,7 +83,7 @@ def _unique(pairs):
     return value
 
 
-def _request(raw: bytes) -> dict:
+def _request(raw: bytes) -> dict[str, object]:
     if not 0 < len(raw) <= MAX_REQUEST or not raw.endswith(b"\n"):
         raise BackupError("INVALID_REQUEST")
     try:
@@ -210,7 +210,7 @@ def _host_command_cancellable(command: list[str], timeout: int,
 
 
 def _host_command(script: Path, *arguments: str, timeout: int = 120,
-                  cancel_connection: socket.socket | None = None) -> dict:
+                  cancel_connection: socket.socket | None = None) -> dict[str, object]:
     """Execute only the installed root helpers; never a shell or caller path."""
     if script not in (HOST_SCRIPT, HOST_OPERATION_SCRIPT, HOST_IMAGE_SCRIPT):
         raise BackupError("HOST_UNAVAILABLE")
@@ -245,8 +245,8 @@ def _host_command(script: Path, *arguments: str, timeout: int = 120,
     return value
 
 
-def _host_execute(payload: dict, *,
-                  cancel_connection: socket.socket | None = None) -> dict:
+def _host_execute(payload: dict[str, object], *,
+                  cancel_connection: socket.socket | None = None) -> dict[str, object]:
     action = payload["action"]
     if action == "host_portable_capabilities":
         supported = True
@@ -309,8 +309,8 @@ def _host_execute(payload: dict, *,
     return _host_command(HOST_OPERATION_SCRIPT, *operation_arguments)
 
 
-def _host_verify_portable(status: dict, request_id: str, *,
-                          cancel_connection: socket.socket | None = None) -> dict:
+def _host_verify_portable(status: dict[str, object], request_id: str, *,
+                          cancel_connection: socket.socket | None = None) -> dict[str, object]:
     archive = status.get("archive")
     receipt = status.get("image_receipt")
     if (set(status) != {"ok", "protocol", "request_id", "phase", "archive", "error",
@@ -369,7 +369,7 @@ def _read_stream_metadata(fd: int, size: int) -> bytes:
     return bytes(raw)
 
 
-def _stream_send(connection: socket.socket, payload: dict) -> None:
+def _stream_send(connection: socket.socket, payload: dict[str, object]) -> None:
     """Stream one independently verified portable artifact with bounded memory."""
     sent_header = False
     fd = None
@@ -586,7 +586,7 @@ def _feed_command(*arguments: str, timeout: int = 65) -> bytes:
     return raw
 
 
-def _feed_execute(payload: dict) -> dict:
+def _feed_execute(payload: dict[str, object]) -> dict[str, object]:
     action = payload["action"]
     if action == "feed_status":
         raw = _feed_command("status")
@@ -608,7 +608,7 @@ def _feed_execute(payload: dict) -> dict:
     return {"ok": True, "status": value}
 
 
-def _external_execute(payload: dict) -> dict:
+def _external_execute(payload: dict[str, object]) -> dict[str, object]:
     """Run only the installed reviewed updater with exact digest arguments."""
     action = payload["action"]
     if action == "external_apply":
@@ -649,7 +649,7 @@ class BackupBroker:
                  restores: RestoreOrchestrator | None = None,
                  public_web: PublicSettingsExecutor | None = None,
                  local_web: LocalSettingsExecutor | None = None,
-                 external_operations: ExternalOperationStore | None = None):
+                 external_operations: ExternalOperationStore | None = None) -> None:
         self.manager = HubBackups() if manager is None else manager
         self.requests = requests
         self.restores = (RestoreOrchestrator(manager=self.manager) if restores is None
@@ -761,7 +761,7 @@ class BackupBroker:
         if not enough:
             raise BackupError("INSUFFICIENT_SPACE")
 
-    def execute(self, payload: dict) -> dict:
+    def execute(self, payload: dict[str, object]) -> dict[str, object]:
         action = payload["action"]
         if action == "host_portable_stream":
             raise BackupError("HOST_STREAM_REQUIRED")
@@ -841,7 +841,7 @@ class BackupBroker:
                     "backup": {**backup, "verified": True}}
 
 
-def _response(value: dict) -> bytes:
+def _response(value: dict[str, object]) -> bytes:
     raw = _json_bytes(value)
     if len(raw) > MAX_RESPONSE:
         return _json_bytes({"ok": False, "error": "RESPONSE_LIMIT"})

@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import re
+from typing import cast
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, SplitResult
+from ..context import HandlerContext
 from ...store import IdempotencyConflict, ServiceControlUnavailable, ContainerControlUnavailable
 from ...service_actions import (
     build_service_command,
@@ -20,8 +22,9 @@ from ...container_actions import (
 )
 
 
-class ControlRoutes:
-    def _get_controls(self, url) -> bool:
+
+class ControlRoutes(HandlerContext):
+    def _get_controls(self, url: SplitResult) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/services/control", url.path)
         if match:
             query = parse_qs(url.query, keep_blank_values=True)
@@ -67,7 +70,7 @@ class ControlRoutes:
             return True
         return False
 
-    def _post_controls(self, path) -> bool:
+    def _post_controls(self, path: str) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/services/actions", path)
         if match:
             keys = self.headers.get_all("Idempotency-Key", [])
@@ -79,6 +82,7 @@ class ControlRoutes:
                 return True
             try:
                 command = build_service_command(data)
+                data = cast(dict[str, str], data)
                 if data["action"] != "status" and protected_service_mutation_unit(data["unit"]):
                     raise PermissionError("This service is reserved for host access or SovaGrid")
                 job, created = self.app.store.queue_web_job(
@@ -119,6 +123,7 @@ class ControlRoutes:
                 return True
             try:
                 command = build_container_action_command(data)
+                data = cast(dict[str, str], data)
                 action, ident = data["action"], data["id"]
                 job, created = self.app.store.queue_web_job(
                     match.group(1), self._token(), command, keys[0],

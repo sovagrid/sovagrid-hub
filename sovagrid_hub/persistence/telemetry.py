@@ -6,28 +6,40 @@ from __future__ import annotations
 
 import json
 import time
+import sqlite3
+from typing import cast, overload
+from ..telemetry_types import Metric
 
 from .constants import METRIC_FIELDS, OPTIONAL_FIELDS
 from .metric_incidents import evaluate_metric_incidents
 from .metrics import validate_metric
+from .context import StoreContext
 
 
-class TelemetryStore:
+class TelemetryStore(StoreContext):
     """Metric ingestion, transient diagnostics and historical samples.
 
     Composed by Store; uses its connection and authorization helpers.
     Methods keep their write transactions local to the owning operation.
     """
 
+    @overload
     @staticmethod
-    def _metric_from_row(row):
+    def _metric_from_row(row: sqlite3.Row) -> Metric: ...
+
+    @overload
+    @staticmethod
+    def _metric_from_row(row: None) -> None: ...
+
+    @staticmethod
+    def _metric_from_row(row: sqlite3.Row | None) -> Metric | None:
         if row is None:
             return None
         result = {field: row[field] for field in ("collected_at",) + METRIC_FIELDS + OPTIONAL_FIELDS}
         result["details"] = json.loads(row["details_json"]) if "details_json" in row.keys() else {}
-        return result
+        return cast(Metric, result)
 
-    def history(self, server_id: str, limit: int = 60, *, session_token=None) -> list[dict]:
+    def history(self, server_id: str, limit: int = 60, *, session_token: str | None = None) -> list[Metric]:
         with self.connection() as db:
             self._require_server_session(db, session_token, server_id, "viewer")
             rows = db.execute("SELECT * FROM metrics WHERE server_id=? ORDER BY collected_at DESC, id DESC LIMIT ?", (server_id, limit)).fetchall()
@@ -39,7 +51,7 @@ class TelemetryStore:
             return db.execute("DELETE FROM metrics WHERE received_at < ?", (now - retention_days * 86400,)).rowcount
 
     def ingest(self, server_id: str, payload: object, now: int | None = None,
-               *, agent_token: str | None = None) -> list[dict]:
+               *, agent_token: str | None = None) -> list[dict[str, object]]:
         now = int(time.time()) if now is None else now
         data = validate_metric(payload, now)
         details = data.pop("details", {})
@@ -59,8 +71,8 @@ class TelemetryStore:
                 (server_id,)).fetchone()
             fields = ("server_id", "received_at") + tuple(data.keys()) + ("details_json",)
             marks = ",".join("?" for _ in fields)
-            metric_id = db.execute(f"INSERT INTO metrics ({','.join(fields)}) VALUES ({marks})",
-                                   (server_id, now, *data.values(), json.dumps(details, ensure_ascii=False, separators=(",", ":")))).lastrowid
+            metric_id = cast(int, db.execute(f"INSERT INTO metrics ({','.join(fields)}) VALUES ({marks})",
+                                   (server_id, now, *data.values(), json.dumps(details, ensure_ascii=False, separators=(",", ":")))).lastrowid)
             db.execute("UPDATE servers SET last_seen=? WHERE id=?", (now, server_id))
             events = evaluate_metric_incidents(
                 self, db, server_id, data, details, containers, last_seen=server["last_seen"],

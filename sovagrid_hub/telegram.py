@@ -11,8 +11,19 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from email.message import Message
+from http.client import HTTPResponse
+from typing import TYPE_CHECKING, IO, Protocol, cast
+from .notice_types import IncidentRecord, IncidentDelivery, TelegramNotice
+from .job_types import JobSnapshot
+if TYPE_CHECKING:
+    from .store import Store
 
 from .vpn_status import read_vpn_status
+
+class TelegramOpener(Protocol):
+    def __call__(self, request: urllib.request.Request, *, timeout: int) -> HTTPResponse: ...
+
 
 TELEGRAM_ERROR_BODY_LIMIT = 4096
 
@@ -20,12 +31,12 @@ TELEGRAM_ERROR_BODY_LIMIT = 4096
 class _RejectRedirect(urllib.request.HTTPRedirectHandler):
     """Never follow a redirect carrying a BotFather token in the URL."""
 
-    def redirect_request(self, request, fp, code, message, headers, new_url):
+    def redirect_request(self, request: urllib.request.Request, fp: IO[bytes], code: int, message: str, headers: Message, new_url: str) -> None:
         return None
 
 
 class TelegramBot:
-    def __init__(self, token: str, store, opener=None, vpn_status_path: str = "/vpn/status.json"):
+    def __init__(self, token: str, store: Store, opener: TelegramOpener | None = None, vpn_status_path: str = "/vpn/status.json") -> None:
         self.token = token.strip()
         self.store = store
         self.opener = opener or urllib.request.build_opener(_RejectRedirect()).open
@@ -39,7 +50,7 @@ class TelegramBot:
         self.last_error: str | None = None
         self._pairing_notice_at: dict[int, float] = {}
 
-    def _call(self, method: str, payload: dict, timeout: int = 10) -> dict:
+    def _call(self, method: str, payload: dict[str, object], timeout: int = 10) -> dict[str, object]:
         request = urllib.request.Request(
             f"https://api.telegram.org/bot{self.token}/{method}",
             data=json.dumps(payload).encode("utf-8"),
@@ -52,17 +63,17 @@ class TelegramBot:
             raise RuntimeError("Telegram API rejected request")
         return result
 
-    def send_message(self, chat_id: int, message: str):
+    def send_message(self, chat_id: int, message: str) -> None:
         self._call("sendMessage", {"chat_id": chat_id, "text": message[:4000]})
 
-    def enqueue(self, events: list[dict]):
+    def enqueue(self, events: list[dict[str, object]]) -> None:
         # Store already committed incident outbox rows with their transitions.
         # This hint only reduces latency; a restarted bot polls SQLite anyway.
         if events:
             self._incident_wake.set()
 
     @staticmethod
-    def _incident_kind(row: dict) -> str:
+    def _incident_kind(row: IncidentRecord | IncidentDelivery) -> str:
         if row["kind"].startswith("check:"):
             # Labels are administrator-controlled and may themselves contain a
             # private URL or token. Telegram only receives the stable check ID.
@@ -92,7 +103,7 @@ class TelegramBot:
         return kinds.get(row["kind"], row["kind"])
 
     @staticmethod
-    def _incident_message(row: dict) -> str:
+    def _incident_message(row: IncidentDelivery) -> str:
         state = "Восстановлено" if row["event_type"] == "recovery" else "Тревога"
         kind = TelegramBot._incident_kind(row)
         when = datetime.fromtimestamp(row["event_at"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -113,17 +124,17 @@ class TelegramBot:
             text += f"\nЗначение: {row['value']:.1f}%"
         return text
 
-    def enqueue_job_result(self, job: dict):
+    def enqueue_job_result(self, job: JobSnapshot) -> None:
         # finish_job committed the outbox row with the job result. This hint
         # only wakes the sender; a restarted bot reads SQLite on its own.
         self._incident_wake.set()
 
-    def enqueue_pairing_result(self, chat_id: int, role: str | None):
+    def enqueue_pairing_result(self, chat_id: int, role: str | None) -> None:
         # Approval/rejection and its notice were committed together.
         self._incident_wake.set()
 
     @staticmethod
-    def _notice_message(row: dict) -> str:
+    def _notice_message(row: TelegramNotice) -> str:
         if row["kind"] == "job_result":
             return (f"SovaGrid: задание {row['source_id']} завершено: {row['job_state']} "
                     f"(exit={row['exit_code']}).\nВывод: /result {row['source_id']}")
@@ -217,7 +228,7 @@ class TelegramBot:
             self.store.complete_incident_outbox(row["id"], row["lease_generation"], now=now)
         return True
 
-    def _send_loop(self):
+    def _send_loop(self) -> None:
         while not self.stop.is_set():
             try:
                 incident = self.deliver_incident_once()
@@ -231,8 +242,8 @@ class TelegramBot:
                 self._incident_wake.wait(1)
                 self._incident_wake.clear()
 
-    def _status(self, user_id=None, chat_id=None) -> str:
-        servers = self.store.servers(bot=(user_id, chat_id) if user_id is not None else None)
+    def _status(self, user_id: int | None = None, chat_id: int | None = None) -> str:
+        servers = self.store.servers(bot=(user_id, cast(int, chat_id)) if user_id is not None else None)
         if not servers:
             return "SovaGrid: серверы пока не добавлены."
         lines = ["SovaGrid: состояние серверов"]
@@ -247,19 +258,19 @@ class TelegramBot:
             lines.append(f"Ещё серверов: {len(servers) - 50}")
         return "\n".join(lines)[:4000]
 
-    def _checks(self, user_id=None, chat_id=None) -> str:
+    def _checks(self, user_id: int | None = None, chat_id: int | None = None) -> str:
         """Show fixed check states, never administrator targets or DNS answers."""
         labels = {"disabled": "выключена", "waiting": "ожидаем Agent",
                   "up": "доступна", "down": "недоступна", "stale": "данные устарели"}
         kinds = {"http": "HTTP", "tcp": "TCP", "dns": "DNS"}
         try:
-            servers = self.store.servers(bot=(user_id, chat_id) if user_id is not None else None)
+            servers = self.store.servers(bot=(user_id, cast(int, chat_id)) if user_id is not None else None)
             lines = ["SovaGrid: сетевые проверки"]
             shown = 0
             length = len(lines[0])
             truncated = False
             for server in servers[:50]:
-                summary = self.store.checks_summary(server["id"], bot=(user_id, chat_id) if user_id is not None else None)
+                summary = self.store.checks_summary(server["id"], bot=(user_id, cast(int, chat_id)) if user_id is not None else None)
                 name = "".join(char for char in str(server["name"]) if char.isprintable())[:64]
                 for row in summary["checks"]:
                     if shown >= 40:
@@ -295,7 +306,7 @@ class TelegramBot:
         source_status = snapshot.get("source_status")
         if source_status == "ok":
             lines.append("Amnezia/Docker:")
-            services = snapshot.get("services", [])
+            services = cast(list[dict[str, str]], snapshot.get("services", []))
             if services:
                 for service in services:
                     lines.append(f"{service['service']}: {service['state']}; Docker health: {service['health']}")
@@ -323,14 +334,14 @@ class TelegramBot:
         return "\n".join(lines)
 
     @staticmethod
-    def _vpn_source_message(status) -> str:
+    def _vpn_source_message(status: object) -> str:
         if status == "unavailable":
             return "данные недоступны; текущее состояние неизвестно."
         if status == "stale":
             return "данные устарели; текущее состояние неизвестно."
         return "ошибка мониторинга; текущее состояние неизвестно."
 
-    def process_update(self, update: dict):
+    def process_update(self, update: dict[str, object]) -> None:
         if self.stop.is_set():
             return
         message = update.get("message")
@@ -430,7 +441,7 @@ class TelegramBot:
                 options.extend(["/exec <server_id> <команда>", "/confirm <код>", "/result <job_id>"])
             self.send_message(chat_id, "\n".join(options))
 
-    def _poll_loop(self):
+    def _poll_loop(self) -> None:
         while not self.stop.is_set():
             try:
                 # Telegram may choose a new update-id range after a long idle
@@ -441,7 +452,7 @@ class TelegramBot:
                     return
                 self.last_success_at = time.time()
                 self.last_error = None
-                for update in result.get("result", []):
+                for update in cast(list[dict[str, object]], result.get("result", [])):
                     if self.stop.is_set():
                         return
                     update_id = update.get("update_id")
@@ -462,7 +473,7 @@ class TelegramBot:
                 logging.error("Telegram polling failed; retrying")
                 self.stop.wait(5)
 
-    def start(self, poll: bool = True):
+    def start(self, poll: bool = True) -> None:
         sender = threading.Thread(target=self._send_loop, daemon=True, name="sovagrid-telegram-send")
         sender.start()
         self.threads.append(sender)
@@ -472,7 +483,7 @@ class TelegramBot:
             self.threads.append(receiver)
             self.polling_started = True
 
-    def close(self):
+    def close(self) -> None:
         self.stop.set()
         self._incident_wake.set()
         for thread in self.threads:

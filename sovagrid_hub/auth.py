@@ -9,8 +9,12 @@ import hmac
 import os
 import secrets
 import sqlite3
+from typing import Mapping
 import time
 import uuid
+from typing import cast, overload
+from .persistence.context import StoreContext
+from .auth_types import AccountChange, AccountIdentity, FirstFactorResult, PublicUser, SessionInfo, SshGrant
 
 
 ROLES = {"viewer": 0, "operator": 1, "admin": 2}
@@ -49,8 +53,8 @@ class UserConflict(Exception):
     """A duplicate login, stale revision, or last-admin safeguard."""
 
 
-def public_user(row) -> dict:
-    return {key: bool(row[key]) if key == "enabled" else row[key] for key in USER_FIELDS}
+def public_user(row: sqlite3.Row) -> PublicUser:
+    return cast(PublicUser, {key: bool(row[key]) if key == "enabled" else row[key] for key in USER_FIELDS})
 
 
 def validate_password(password: object) -> str:
@@ -67,7 +71,7 @@ def password_digest(password: str, salt: bytes) -> bytes:
     return hashlib.scrypt(password.encode(), salt=salt, n=16384, r=8, p=1)
 
 
-def migrate_accounts(db, now: int | None = None) -> None:
+def migrate_accounts(db: sqlite3.Connection, now: int | None = None) -> None:
     """Run inside Store.migrate's write transaction, including all legacy DDL."""
     now = int(time.time()) if now is None else now
     db.execute(USER_SCHEMA)
@@ -100,21 +104,31 @@ def migrate_accounts(db, now: int | None = None) -> None:
     db.execute("CREATE INDEX IF NOT EXISTS ssh_grants_expiry ON ssh_grants(expires_at)")
 
 
-class AccountStore:
+class AccountStore(StoreContext):
     """Mixin using Store.connection, Store._audit, and its journal lock/cache."""
 
     @staticmethod
-    def _session_row(db, token: str, now: int | None = None):
+    def _session_row(db: sqlite3.Connection, token: str, now: int | None = None) -> sqlite3.Row | None:
         if not isinstance(token, str) or not token or len(token) > 256:
             return None
         now = int(time.time()) if now is None else now
-        return db.execute("""SELECT u.*,s.expires_at,s.token_hash FROM sessions AS s
+        return cast(sqlite3.Row | None, db.execute("""SELECT u.*,s.expires_at,s.token_hash FROM sessions AS s
             JOIN hub_users AS u ON u.id=s.user_id
             WHERE s.token_hash=? AND s.expires_at>? AND u.enabled=1""",
-                          (hashlib.sha256(token.encode()).hexdigest(), now)).fetchone()
+                          (hashlib.sha256(token.encode()).hexdigest(), now)).fetchone())
+
+    @overload
+    @classmethod
+    def _require_role_session(cls, db: sqlite3.Connection, token: str,
+                              role: str = "admin", now: int | None = None) -> sqlite3.Row: ...
+
+    @overload
+    @classmethod
+    def _require_role_session(cls, db: sqlite3.Connection, token: None,
+                              role: str = "admin", now: int | None = None) -> None: ...
 
     @classmethod
-    def _require_role_session(cls, db, token: str | None, role: str = "admin", now: int | None = None):
+    def _require_role_session(cls, db: sqlite3.Connection, token: str | None, role: str = "admin", now: int | None = None) -> sqlite3.Row | None:
         # None is reserved for trusted local CLI calls. HTTP always supplies
         # its bearer string, even when the header is missing.
         if token is None:
@@ -126,20 +140,28 @@ class AccountStore:
             raise AuthorizationError("Insufficient role")
         return row
 
+    @overload
     @classmethod
-    def _require_admin_session(cls, db, token: str | None):
+    def _require_admin_session(cls, db: sqlite3.Connection, token: str) -> sqlite3.Row: ...
+
+    @overload
+    @classmethod
+    def _require_admin_session(cls, db: sqlite3.Connection, token: None) -> None: ...
+
+    @classmethod
+    def _require_admin_session(cls, db: sqlite3.Connection, token: str | None) -> sqlite3.Row | None:
         return cls._require_role_session(db, token)
 
     @classmethod
-    def _audit_account(cls, db, identity, action: str, server_id=None, subject_id=None,
-                       details=None, now=None):
+    def _audit_account(cls, db: sqlite3.Connection, identity: AccountIdentity | None, action: str, server_id: str | None=None, subject_id: str | None=None,
+                       details: Mapping[str, object] | None=None, now: int | None=None) -> None:
         actor = "local-cli" if identity is None else "hub:" + identity["id"]
         details = dict(details or {})
         if identity is not None:
             details["actor_username"] = identity["username"]
         cls._audit(db, actor, action, server_id, subject_id, details, now)
 
-    def session_info(self, token: str, now: int | None = None) -> dict | None:
+    def session_info(self, token: str, now: int | None = None) -> SessionInfo | None:
         with self.connection() as db:
             row = self._session_row(db, token, now)
             return {"user": public_user(row), "expires_at": row["expires_at"]} if row else None
@@ -147,7 +169,7 @@ class AccountStore:
     def session_valid(self, token: str, now: int | None = None) -> bool:
         return self.session_info(token, now) is not None
 
-    def _create_authenticated_session(self, db, user, login_kind: str, now: int) -> tuple[str, int]:
+    def _create_authenticated_session(self, db: sqlite3.Connection, user: sqlite3.Row, login_kind: str, now: int) -> tuple[str, int]:
         token = secrets.token_urlsafe(32)
         expires = now + (SSH_SESSION_TTL_SECONDS if login_kind == "ssh" else PASSWORD_SESSION_TTL_SECONDS)
         db.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
@@ -160,11 +182,11 @@ class AccountStore:
             self._audit_account(db, user, "session_login", now=now)
         return token, expires
 
-    def _finish_first_factor(self, db, user, login_kind, now):
+    def _finish_first_factor(self, db: sqlite3.Connection, user: sqlite3.Row, login_kind: str, now: int) -> FirstFactorResult:
         challenge = self._new_mfa_challenge(db, user, login_kind, now)
         return challenge if challenge is not None else self._create_authenticated_session(db, user, login_kind, now)
 
-    def login(self, username: str, password: str, now: int | None = None) -> tuple[str, int] | dict | None:
+    def login(self, username: str, password: str, now: int | None = None) -> FirstFactorResult | None:
         if not isinstance(username, str) or not isinstance(password, str) or len(password) > 1024:
             return None
         now = int(time.time()) if now is None else now
@@ -179,7 +201,7 @@ class AccountStore:
                 return None
             return self._finish_first_factor(db, row, "password", now)
 
-    def issue_ssh_grant(self, now: int | None = None) -> dict:
+    def issue_ssh_grant(self, now: int | None = None) -> SshGrant:
         """Mint a grant only in the host-authorized one-shot Hub container.
 
         Docker access on the host requires root or an equivalent Docker-group
@@ -208,7 +230,7 @@ class AccountStore:
                         details={"username": row["username"], "expires_at": expires}, now=now)
             return {"protocol": 1, "grant": grant, "expires_at": expires, "username": row["username"]}
 
-    def redeem_ssh_grant(self, grant: object, now: int | None = None) -> tuple[str, int] | dict | None:
+    def redeem_ssh_grant(self, grant: object, now: int | None = None) -> FirstFactorResult | None:
         """Atomically consume a grant and start a session or second-factor challenge."""
         if (not isinstance(grant, str) or len(grant) != 43 or
                 any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for ch in grant)):
@@ -230,13 +252,13 @@ class AccountStore:
             return self._finish_first_factor(db, row, "ssh", now)
 
     @staticmethod
-    def _revision(value) -> int:
+    def _revision(value: object) -> int:
         if type(value) is not int or not 1 <= value <= 2**63 - 2:
             raise ValueError("revision must be a positive integer")
         return value
 
     @staticmethod
-    def _last_admin_guard(db, row, role: str, enabled: bool) -> None:
+    def _last_admin_guard(db: sqlite3.Connection, row: sqlite3.Row, role: str, enabled: bool) -> None:
         if row["role"] == "admin" and row["enabled"] and not (role == "admin" and enabled):
             if db.execute("""SELECT 1 FROM hub_users u LEFT JOIN user_server_policies p ON p.user_id=u.id
                            WHERE u.id<>? AND u.role='admin' AND u.enabled=1
@@ -245,7 +267,7 @@ class AccountStore:
                 raise UserConflict("At least one unrestricted administrator is required")
 
     @staticmethod
-    def _revoke_user_sessions(db, user_id: str, now: int) -> tuple[list[str], list[str], int]:
+    def _revoke_user_sessions(db: sqlite3.Connection, user_id: str, now: int) -> tuple[list[str], list[str], int]:
         hashes = [row[0] for row in db.execute("SELECT token_hash FROM sessions WHERE user_id=?", (user_id,))]
         jobs = [row[0] for row in db.execute("""SELECT j.id FROM jobs AS j JOIN sessions AS s
                          ON s.token_hash=j.session_token_hash WHERE s.user_id=?""", (user_id,))]
@@ -258,16 +280,16 @@ class AccountStore:
         db.execute("DELETE FROM mfa_setups WHERE user_id=?", (user_id,))
         return hashes, jobs, cancelled
 
-    def users(self, *, session_token: str | None = None) -> list[dict]:
+    def users(self, *, session_token: str | None = None) -> list[PublicUser]:
         with self.connection() as db:
             self._require_unrestricted_admin(db, session_token)
             return [public_user(row) for row in db.execute("SELECT * FROM hub_users ORDER BY username,id")]
 
-    def create_user(self, username: object, password: object, role: object, *, session_token=None) -> dict:
+    def create_user(self, username: object, password: object, role: object, *, session_token: str | None=None) -> PublicUser:
         if (not isinstance(username, str) or not 1 <= len(username) <= 80 or
                 not username.isprintable() or username != username.strip()):
             raise ValueError("Username must contain 1–80 printable characters without surrounding spaces")
-        validate_password(password)
+        password = validate_password(password)
         if not isinstance(role, str) or role not in ROLES:
             raise ValueError("Invalid user role")
         salt = secrets.token_bytes(16)
@@ -287,7 +309,7 @@ class AccountStore:
                                 details={"username": username, "role": role}, now=now)
             return public_user(db.execute("SELECT * FROM hub_users WHERE id=?", (user_id,)).fetchone())
 
-    def update_user(self, user_id: str, payload: object, *, session_token=None) -> dict | None:
+    def update_user(self, user_id: str, payload: object, *, session_token: str | None=None) -> AccountChange | None:
         if (not isinstance(payload, dict) or not {"revision"} < set(payload) or
                 set(payload) - {"revision", "role", "enabled"}):
             raise ValueError("Expected revision and role or enabled")
@@ -320,7 +342,7 @@ class AccountStore:
                 self._journal_outputs.pop(job, None)
             return {"user": user, "sessions_revoked": changed, "_revoked_hashes": hashes}
 
-    def delete_user(self, user_id: str, revision: object, *, session_token=None) -> dict | None:
+    def delete_user(self, user_id: str, revision: object, *, session_token: str | None=None) -> AccountChange | None:
         revision = self._revision(revision)
         with self._journal_lock:
             with self.connection() as db:
@@ -340,7 +362,7 @@ class AccountStore:
                 self._journal_outputs.pop(job, None)
             return {"removed": True, "_revoked_hashes": hashes}
 
-    def _replace_user_password(self, db, row, new_password: str, actor) -> tuple[dict, list[str], list[str]]:
+    def _replace_user_password(self, db: sqlite3.Connection, row: sqlite3.Row, new_password: str, actor: AccountIdentity | None) -> tuple[PublicUser, list[str], list[str]]:
         now, salt = int(time.time()), secrets.token_bytes(16)
         digest = password_digest(new_password, salt)
         hashes, jobs, cancelled = self._revoke_user_sessions(db, row["id"], now)
@@ -351,9 +373,9 @@ class AccountStore:
         user = public_user(db.execute("SELECT * FROM hub_users WHERE id=?", (row["id"],)).fetchone())
         return user, hashes, jobs
 
-    def reset_user_password(self, user_id: str, revision: object, password: object, *, session_token=None) -> dict | None:
+    def reset_user_password(self, user_id: str, revision: object, password: object, *, session_token: str | None=None) -> AccountChange | None:
         revision = self._revision(revision)
-        validate_password(password)
+        password = validate_password(password)
         with self._journal_lock:
             with self.connection() as db:
                 db.execute("BEGIN IMMEDIATE")
@@ -368,7 +390,7 @@ class AccountStore:
                 self._journal_outputs.pop(job, None)
             return {"user": user, "sessions_revoked": True, "_revoked_hashes": hashes}
 
-    def change_session_password(self, token: str, old_password: str, new_password: str) -> dict | None:
+    def change_session_password(self, token: str, old_password: str, new_password: str) -> AccountChange | None:
         validate_password(new_password)
         with self._journal_lock:
             with self.connection() as db:

@@ -13,6 +13,8 @@ import ssl
 import threading
 import time
 from dataclasses import dataclass
+from collections.abc import Mapping
+from typing import Protocol
 from types import MappingProxyType
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID
@@ -24,10 +26,11 @@ SOURCE_LABEL = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~+/-]{1,4096}={0,8}")
 MAX_RESPONSE = 64 * 1024
 FETCH_TIMEOUT = 4
+MetricSeries = dict[str, list[list[int | float]]]
 
 
 class DetailedMonitoringError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
 
@@ -50,6 +53,10 @@ class MetricWindow:
         return cls(period, end - duration, end, step)
 
 
+class DetailedMetricsSource(Protocol):
+    def read(self, server_id: str, window: MetricWindow) -> MetricSeries: ...
+
+
 def valid_server_id(value: object) -> bool:
     try:
         return isinstance(value, str) and str(UUID(value)) == value
@@ -57,7 +64,7 @@ def valid_server_id(value: object) -> bool:
         return False
 
 
-def _endpoint(origin):
+def _endpoint(origin: object) -> tuple[str, int, bool]:
     if not isinstance(origin, str) or not origin.isascii() or any(ord(char) <= 32 for char in origin):
         raise ValueError("Invalid monitoring source origin")
     value = urlsplit(origin)
@@ -78,8 +85,8 @@ def _endpoint(origin):
     raise ValueError("Monitoring source requires HTTPS or loopback HTTP")
 
 
-def unique_json_object(pairs):
-    values = {}
+def unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    values: dict[str, object] = {}
     for key, value in pairs:
         if key in values:
             raise ValueError("Duplicate monitoring response field")
@@ -90,7 +97,7 @@ def unique_json_object(pairs):
 class PrometheusSource:
     """One source and immutable, unique bindings from Hub IDs to source labels."""
 
-    def __init__(self, origin, bindings, *, bearer_token=None):
+    def __init__(self, origin: str, bindings: Mapping[str, str], *, bearer_token: str | None=None) -> None:
         self._host, self._port, tls = _endpoint(origin)
         self.origin_identity = (self._host, self._port, tls)
         self._tls = ssl.create_default_context() if tls else None
@@ -105,13 +112,13 @@ class PrometheusSource:
         self._bindings = MappingProxyType(bindings)
         self._requests = threading.BoundedSemaphore(4)
 
-    def read(self, server_id: str, window: MetricWindow) -> dict:
+    def read(self, server_id: str, window: MetricWindow) -> MetricSeries:
         label = self._bindings.get(server_id)
         if label is None:
             raise DetailedMonitoringError(503, "Detailed monitoring is not configured for this server")
         return self.read_target(label, window)
 
-    def read_target(self, label: str, window: MetricWindow) -> dict:
+    def read_target(self, label: str, window: MetricWindow) -> MetricSeries:
         if not SOURCE_LABEL.fullmatch(label):
             raise DetailedMonitoringError(400, "Invalid monitoring target label")
         if not self._requests.acquire(blocking=False):
@@ -124,7 +131,7 @@ class PrometheusSource:
         finally:
             self._requests.release()
 
-    def _query_range(self, label, window):
+    def _query_range(self, label: str, window: MetricWindow) -> object:
         metric_names = "|".join(METRIC_NAMES)
         query = f'{{__name__=~"{metric_names}",server_id="{label}"}}'
         params = urlencode({"query": query, "start": window.start, "end": window.end,
@@ -147,10 +154,11 @@ class PrometheusSource:
                 body = _read_bounded(response, deadline)
         finally:
             connection.close()
-        return json.loads(body, object_pairs_hook=unique_json_object)
+        value: object = json.loads(body, object_pairs_hook=unique_json_object)
+        return value
 
 
-def _read_bounded(response, deadline):
+def _read_bounded(response: http.client.HTTPResponse, deadline: float) -> bytearray:
     body = bytearray()
     while len(body) <= MAX_RESPONSE:
         chunk = response.read1(min(16384, MAX_RESPONSE + 1 - len(body)))
@@ -164,7 +172,7 @@ def _read_bounded(response, deadline):
     raise ValueError("Monitoring response exceeds limit")
 
 
-def _parse_series(reply, label, window):
+def _parse_series(reply: object, label: str, window: MetricWindow) -> MetricSeries:
     if not isinstance(reply, dict) or reply.get("status") != "success":
         raise ValueError("Invalid monitoring response")
     data = reply.get("data")
@@ -173,7 +181,7 @@ def _parse_series(reply, label, window):
     rows = data.get("result")
     if not isinstance(rows, list) or len(rows) > len(METRIC_NAMES):
         raise ValueError("Too many metrics series")
-    series = {key: [] for key in METRIC_NAMES.values()}
+    series: MetricSeries = {key: [] for key in METRIC_NAMES.values()}
     found = set()
     for row in rows:
         metric = row.get("metric") if isinstance(row, dict) else None
@@ -187,11 +195,11 @@ def _parse_series(reply, label, window):
     return series
 
 
-def _parse_values(values, window):
+def _parse_values(values: object, window: MetricWindow) -> list[list[int | float]]:
     limit = (window.end - window.start) // window.step_seconds + 1
     if not isinstance(values, list) or len(values) > limit:
         raise ValueError("Invalid sample count")
-    points = []
+    points: list[list[int | float]] = []
     previous = window.start - 1
     for point in values:
         if not isinstance(point, list) or len(point) != 2:

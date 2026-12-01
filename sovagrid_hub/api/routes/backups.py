@@ -5,12 +5,14 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, SplitResult
+from ..context import HandlerContext
 from ...backup_client import BackupClientError, canonical_id as backup_id
 
 
-class BackupRoutes:
-    def _get_backups(self, url) -> bool:
+
+class BackupRoutes(HandlerContext):
+    def _get_backups(self, url: SplitResult) -> bool:
         restore_status = re.fullmatch(r"/api/v1/backups/restores/([^/]+)", url.path)
         if url.path == "/api/v1/backups/restores" or restore_status:
             if not self._admin():
@@ -60,7 +62,7 @@ class BackupRoutes:
             return True
         return False
 
-    def _post_backups(self, path) -> bool:
+    def _post_backups(self, path: str) -> bool:
         restore_recover = re.fullmatch(r"/api/v1/backups/restores/([^/]+)/recover", path)
         if path == "/api/v1/backups/restore" or restore_recover:
             if not self._admin():

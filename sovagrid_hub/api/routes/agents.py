@@ -5,7 +5,10 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
+from typing import cast
+from ...agent_types import PermissionChange, ManagementChange
+from urllib.parse import urlsplit, SplitResult
+from ..context import HandlerContext
 from ...auth import AuthenticationError
 from ...store import InvalidMetric
 from ...agent_maintenance import MaintenanceLeaseBusy, MaintenanceLeaseInvalid
@@ -13,8 +16,11 @@ from ...agent_maintenance import MaintenanceLeaseBusy, MaintenanceLeaseInvalid
 AGENT_MANAGEMENT_PATH = r"/api/v1/servers/([^/]+)/agent-management(/permissions)?"
 
 
-class AgentRoutes:
-    def _get_agent_jobs(self, url) -> bool:
+
+class AgentRoutes(HandlerContext):
+    _body_auth: tuple[str, str | None] | None
+
+    def _get_agent_jobs(self, url: SplitResult) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/jobs/next", url.path)
         if match:
             server_id = match.group(1)
@@ -53,7 +59,7 @@ class AgentRoutes:
             return True
         return False
 
-    def _post_agent_maintenance(self, path) -> bool:
+    def _post_agent_maintenance(self, path: str) -> bool:
         maintenance = re.fullmatch(
             r"/api/v1/servers/([^/]+)/agent-maintenance/lease(?:/(renew|release))?", path)
         if maintenance:
@@ -120,7 +126,7 @@ class AgentRoutes:
             return True
         return False
 
-    def _post_agent_reports(self, path) -> bool:
+    def _post_agent_reports(self, path: str) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/vpn", path)
         if match:
             server_id = match.group(1)
@@ -192,7 +198,7 @@ class AgentRoutes:
             return True
         return False
 
-    def _enrollment_get(self, url):
+    def _enrollment_get(self, url: SplitResult) -> bool:
         match = re.fullmatch(r"/api/v1/agent-enrollments/([^/]+)", url.path)
         if match is None:
             return False
@@ -208,7 +214,7 @@ class AgentRoutes:
         self._send(200, {"protocol": 1, "enrollment": result})
         return True
 
-    def _enrollment_post(self, path):
+    def _enrollment_post(self, path: str) -> bool:
         match = re.fullmatch(r"/api/v1/agent-enrollments/([^/]+)(/cancel)?", path)
         if match is None:
             return False
@@ -233,7 +239,8 @@ class AgentRoutes:
         self._send(status, {"protocol": 1, "enrollment": result})
         return True
 
-    def _agent_management_get(self, url):
+    def _agent_management_get(self, url: SplitResult) -> bool:
+        result: object
         match = re.fullmatch(AGENT_MANAGEMENT_PATH, url.path)
         if match is None and url.path != "/api/v1/agent-management":
             return False
@@ -255,7 +262,7 @@ class AgentRoutes:
         self._send(200, result)
         return True
 
-    def _agent_management_post(self, path):
+    def _agent_management_post(self, path: str) -> bool:
         match = re.fullmatch(AGENT_MANAGEMENT_PATH, path)
         if match is None:
             return False
@@ -277,8 +284,8 @@ class AgentRoutes:
             with self.app.agent_maintenance_lock:
                 result = save(server_id, payload, session_token=self._token())
                 commands_enabled, terminal_enabled = (
-                    (result["commands_enabled"], result["terminal_access"]["enabled"])
-                    if permissions else (result["enabled"], result["enabled"]))
+                    (cast(PermissionChange, result)["commands_enabled"], cast(PermissionChange, result)["terminal_access"]["enabled"])
+                    if permissions else (cast(ManagementChange, result)["enabled"], cast(ManagementChange, result)["enabled"]))
                 self.app.close_disabled_relays(server_id, commands_enabled=commands_enabled,
                                                terminal_enabled=terminal_enabled)
         except ValueError as exc:

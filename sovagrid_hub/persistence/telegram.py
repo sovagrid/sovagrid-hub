@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+import sqlite3
+from typing import cast
+from ..auth_types import AccountIdentity
 import hashlib
 import hmac
 import re
@@ -15,9 +18,10 @@ from .constants import (
     BOT_PAIRING_TTL_SECONDS,
     BOT_UPDATE_CURSOR_IDLE_SECONDS,
 )
+from .context import StoreContext
 
 
-class TelegramStore:
+class TelegramStore(StoreContext):
     """Telegram identities, pairing, token metadata and update cursors.
 
     Composed by Store; uses its connection and authorization helpers.
@@ -25,7 +29,7 @@ class TelegramStore:
     """
 
     def add_bot_user(self, user_id: int, chat_id: int, role: str, *, actor: str | None = None,
-                     session_token: str | None = None):
+                     session_token: str | None = None) -> None:
         if (type(user_id) is not int or type(chat_id) is not int or
                 not 0 < user_id <= 2**63 - 1 or not 0 < chat_id <= 2**63 - 1 or
                 user_id != chat_id):
@@ -45,29 +49,29 @@ class TelegramStore:
             self._audit_account(db, identity, "bot_binding_upsert",
                         details={"user_id": user_id, "chat_id": chat_id, "role": role})
 
-    def bot_bindings(self) -> list[dict]:
+    def bot_bindings(self) -> list[dict[str, object]]:
         with self.connection() as db:
             rows = db.execute("""SELECT user_id, chat_id, role, first_name, last_name, username
                               FROM bot_users ORDER BY user_id, chat_id""").fetchall()
         return [dict(row) for row in rows]
 
     @staticmethod
-    def _bot_pairing_identity(first_name, last_name, username) -> tuple[str, str, str]:
-        def clean(value):
+    def _bot_pairing_identity(first_name: object, last_name: object, username: object) -> tuple[str, str, str]:
+        def clean(value: object) -> str:
             return "".join(char for char in value if char.isprintable())[:80] if isinstance(value, str) else ""
 
         user = username if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]{1,32}", username) else ""
         return clean(first_name), clean(last_name), user
 
     @staticmethod
-    def _prune_bot_pairings(db, now: int):
+    def _prune_bot_pairings(db: sqlite3.Connection, now: int) -> None:
         db.execute("""DELETE FROM bot_pairing_requests
                    WHERE (state='pending' AND requested_at < ?)
                       OR (state='rejected' AND rejected_at < ?)""",
                    (now - BOT_PAIRING_TTL_SECONDS, now - BOT_PAIRING_REJECT_SECONDS))
 
-    def request_bot_pairing(self, user_id: int, chat_id: int, first_name="", last_name="",
-                            username="", now: int | None = None) -> str:
+    def request_bot_pairing(self, user_id: int, chat_id: int, first_name: object="", last_name: object="",
+                            username: object="", now: int | None = None) -> str:
         if (type(user_id) is not int or type(chat_id) is not int or
                 not 0 < user_id <= 2**63 - 1 or user_id != chat_id):
             raise ValueError("Telegram pairing requires a private chat")
@@ -82,7 +86,7 @@ class TelegramStore:
             existing = db.execute("SELECT state FROM bot_pairing_requests WHERE user_id=?",
                                   (user_id,)).fetchone()
             if existing:
-                return existing["state"]
+                return cast(str, existing["state"])
             count = db.execute("SELECT COUNT(*) FROM bot_pairing_requests WHERE state='pending'").fetchone()[0]
             if count >= BOT_PAIRING_LIMIT:
                 return "full"
@@ -94,7 +98,7 @@ class TelegramStore:
                         details={"user_id": user_id, "chat_id": chat_id}, now=now)
             return "created"
 
-    def pending_bot_pairings(self, now: int | None = None) -> list[dict]:
+    def pending_bot_pairings(self, now: int | None = None) -> list[dict[str, object]]:
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             self._prune_bot_pairings(db, now)
@@ -104,7 +108,7 @@ class TelegramStore:
         return [dict(row) for row in rows]
 
     def approve_bot_pairing(self, user_id: int, chat_id: int, role: str,
-                            now: int | None = None, *, session_token: str | None = None) -> dict | None:
+                            now: int | None = None, *, session_token: str | None = None) -> dict[str, object] | None:
         if (type(user_id) is not int or type(chat_id) is not int or
                 not 0 < user_id <= 2**63 - 1 or user_id != chat_id):
             raise ValueError("Telegram pairing requires a private chat")
@@ -162,7 +166,7 @@ class TelegramStore:
                     chat_id=chat_id, pairing_requested_at=pending["requested_at"], now=now)
             return changed
 
-    def set_telegram_bot_info(self, token: str, username: str | None):
+    def set_telegram_bot_info(self, token: str, username: str | None) -> None:
         username = (username if isinstance(username, str) and
                     re.fullmatch(r"[A-Za-z0-9_]{5,32}", username) else None)
         with self.connection() as db:
@@ -177,7 +181,7 @@ class TelegramStore:
         digest = hashlib.sha256(token.encode("ascii")).hexdigest()
         return row["username"] if row and hmac.compare_digest(digest, row["token_hash"]) else None
 
-    def clear_telegram_bot_info(self):
+    def clear_telegram_bot_info(self) -> None:
         with self.connection() as db:
             db.execute("DELETE FROM telegram_bot_info WHERE singleton=1")
 
@@ -240,13 +244,13 @@ class TelegramStore:
                             details={"user_id": user_id, "chat_id": chat_id})
             return removed
 
-    def audit_telegram_token(self, action: str, *, identity=None):
+    def audit_telegram_token(self, action: str, *, identity: AccountIdentity | None = None) -> None:
         if action not in ("telegram_token_saved", "telegram_token_removed"):
             raise ValueError("Invalid Telegram token audit action")
         with self.connection() as db:
             self._audit_account(db, identity, action, details={"mode": "managed"})
 
-    def _cancel_bot_commands(self, db, user_id: int, chat_id: int, identity=None):
+    def _cancel_bot_commands(self, db: sqlite3.Connection, user_id: int, chat_id: int, identity: AccountIdentity | None = None) -> None:
         pending = db.execute("DELETE FROM pending_commands WHERE actor_user_id=? AND chat_id=?",
                              (user_id, chat_id)).rowcount
         queued = db.execute("UPDATE jobs SET state='cancelled', command='', completed_at=? WHERE actor_user_id=? AND chat_id=? AND state='queued'",

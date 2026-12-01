@@ -5,11 +5,15 @@
 from __future__ import annotations
 
 import re
+from ..context import HandlerContext
 from ...store import IdempotencyConflict
 
+from urllib.parse import SplitResult
 
-class ActivityRoutes:
-    def _get_jobs(self, url) -> bool:
+
+
+class ActivityRoutes(HandlerContext):
+    def _get_jobs(self, url: SplitResult) -> bool:
         if url.path == "/api/v1/jobs":
             self._send(200, {"jobs": self.app.store.jobs(session_token=self._token())})
             return True
@@ -27,13 +31,13 @@ class ActivityRoutes:
             return True
         return False
 
-    def _get_audit(self, url) -> bool:
+    def _get_audit(self, url: SplitResult) -> bool:
         if url.path == "/api/v1/audit":
             self._send(200, {"events": self.app.store.audit_events(session_token=self._token())})
             return True
         return False
 
-    def _post_jobs(self, path) -> bool:
+    def _post_jobs(self, path: str) -> bool:
         match = re.fullmatch(r"/api/v1/servers/([^/]+)/jobs", path)
         if match:
             data = self._body()

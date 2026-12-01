@@ -10,7 +10,11 @@ import json
 import re
 import ssl
 import uuid
-from urllib.parse import urlsplit
+from collections.abc import Iterator
+from typing import TypeGuard, cast
+from urllib.parse import SplitResult, urlsplit
+
+from .check_types import CheckDefinition, CheckResult, HttpCheck, LeaseEnvelope
 
 
 MAX_CHECKS = 16
@@ -24,11 +28,11 @@ _DNS_LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\Z")
 _NUMERIC_ALIAS = re.compile(r"(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:\.(?:0[xX][0-9a-fA-F]+|[0-9]+))*\Z")
 
 
-def _integer(value, low, high):
+def _integer(value: object, low: int, high: int) -> TypeGuard[int]:
     return type(value) is int and low <= value <= high
 
 
-def canonical_uuid(value):
+def canonical_uuid(value: object) -> str:
     try:
         if not isinstance(value, str) or str(uuid.UUID(value)) != value:
             raise ValueError
@@ -37,7 +41,7 @@ def canonical_uuid(value):
     return value
 
 
-def validate_host(value):
+def validate_host(value: object) -> str:
     if (not isinstance(value, str) or not value or len(value) > 253
             or not value.isascii() or any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in value)
             or any(c in value for c in "/\\@%[]")):
@@ -56,8 +60,8 @@ def validate_host(value):
     return value
 
 
-def validate_dns_target(host, record_type, expected_ip):
-    validate_host(host)
+def validate_dns_target(host: object, record_type: object, expected_ip: object) -> str:
+    host = validate_host(host)
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -81,7 +85,7 @@ def validate_dns_target(host, record_type, expected_ip):
     return host
 
 
-def http_target(value):
+def http_target(value: object) -> SplitResult:
     try:
         if (not isinstance(value, str) or len(value.encode("utf-8")) > 1024
                 or any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in value)
@@ -103,7 +107,7 @@ def http_target(value):
     return parsed
 
 
-def _der_tlv(data, offset, limit):
+def _der_tlv(data: bytes, offset: int, limit: int) -> tuple[int, int, int]:
     """Read one definite-length DER element inside a bounded parent."""
     if offset + 2 > limit:
         raise ValueError("Invalid HTTPS CA certificate")
@@ -124,14 +128,14 @@ def _der_tlv(data, offset, limit):
     return tag, start, end
 
 
-def _der_members(data, start, end):
+def _der_members(data: bytes, start: int, end: int) -> Iterator[tuple[int, int, int]]:
     while start < end:
         tag, value_start, value_end = _der_tlv(data, start, end)
         yield tag, value_start, value_end
         start = value_end
 
 
-def _ca_extensions(der):
+def _ca_extensions(der: bytes) -> None:
     """Require a CA BasicConstraints extension and, if present, keyCertSign."""
     tag, start, end = _der_tlv(der, 0, len(der))
     if tag != 0x30 or end != len(der):
@@ -180,7 +184,7 @@ def _ca_extensions(der):
         raise ValueError("HTTPS CA certificate must permit CA signing")
 
 
-def validate_ca_certificate(value):
+def validate_ca_certificate(value: object) -> str:
     if not isinstance(value, str) or len(value) > 4 * ((MAX_CA_CERT_DER + 2) // 3):
         raise ValueError("HTTPS CA certificate must be base64 DER up to 1536 bytes")
     try:
@@ -194,7 +198,8 @@ def validate_ca_certificate(value):
     return value
 
 
-def build_agent_lease(definition, *, lease_id, check_id, config_revision, expires_at):
+def build_agent_lease(definition: CheckDefinition, *, lease_id: str, check_id: str,
+                      config_revision: int, expires_at: int) -> LeaseEnvelope:
     """Build the response used for issuance and the conservative size check."""
     # Older Agents validate an exact field set. The Hub evaluates TLS expiry,
     # and a null CA uses the Agent's default trust store.
@@ -207,11 +212,11 @@ def build_agent_lease(definition, *, lease_id, check_id, config_revision, expire
         "check_id": check_id,
         "config_revision": config_revision,
         "expires_at": expires_at,
-        "check": executable,
+        "check": cast(CheckDefinition, executable),
     }}
 
 
-def _validate_lease_size(value):
+def _validate_lease_size(value: CheckDefinition) -> None:
     envelope = build_agent_lease(
         value, lease_id="0" * 36, check_id=value["id"],
         config_revision=2**63 - 1, expires_at=253402300799,
@@ -220,7 +225,7 @@ def _validate_lease_size(value):
         raise ValueError("Check definition exceeds Agent response limit")
 
 
-def validate_definition(value):
+def validate_definition(value: object) -> CheckDefinition:
     common = {"id", "name", "kind", "enabled", "interval_seconds", "timeout_seconds"}
     if not isinstance(value, dict) or value.get("kind") not in ("http", "tcp", "dns"):
         raise ValueError("Check kind must be http, tcp or dns")
@@ -260,11 +265,12 @@ def validate_definition(value):
             raise ValueError("TCP check port must be between 1 and 65535")
     else:
         validate_dns_target(value["host"], value["record_type"], value["expected_ip"])
-    _validate_lease_size(value)
-    return dict(value)
+    definition = cast(CheckDefinition, dict(value))
+    _validate_lease_size(definition)
+    return definition
 
 
-def validate_config(payload):
+def validate_config(payload: object) -> tuple[int, list[CheckDefinition]]:
     if not isinstance(payload, dict) or set(payload) != {"revision", "checks"}:
         raise ValueError("Expected revision and checks")
     if not _integer(payload["revision"], 0, 2**63 - 2):
@@ -279,7 +285,7 @@ def validate_config(payload):
     return payload["revision"], checks
 
 
-def validate_result(payload, definition, now):
+def validate_result(payload: object, definition: CheckDefinition, now: int) -> CheckResult:
     if not isinstance(payload, dict) or set(payload) != RESULT_FIELDS | {"lease_id", "config_revision"}:
         raise ValueError("Unexpected or missing check result fields")
     canonical_uuid(payload["lease_id"])
@@ -309,9 +315,9 @@ def validate_result(payload, definition, now):
         if definition["kind"] == "tcp" and code == "dns_mismatch":
             raise ValueError("TCP checks cannot report DNS mismatches")
     else:
-        scheme = http_target(definition["url"]).scheme
+        scheme = http_target(cast(HttpCheck, definition)["url"]).scheme
         if ((scheme != "https" and tls is not None) or (status == "up" and http is None)
                 or (scheme == "https" and status == "up" and tls is None)
                 or code == "dns_mismatch"):
             raise ValueError("Result does not match check type")
-    return {key: payload[key] for key in sorted(RESULT_FIELDS)}
+    return cast(CheckResult, {key: payload[key] for key in sorted(RESULT_FIELDS)})

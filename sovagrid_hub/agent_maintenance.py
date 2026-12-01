@@ -10,11 +10,13 @@ outlive the Hub's in-memory relay record or a Hub process restart.
 
 from __future__ import annotations
 
+import sqlite3
 import hashlib
 import hmac
 import re
 import secrets
 import time
+from .persistence.context import StoreContext
 
 
 LEASE_SECONDS = 120
@@ -32,7 +34,7 @@ class MaintenanceLeaseInvalid(ValueError):
     """The lease token is missing, expired, or belongs to another server."""
 
 
-def migrate_agent_maintenance(db) -> None:
+def migrate_agent_maintenance(db: sqlite3.Connection) -> None:
     db.execute("""CREATE TABLE IF NOT EXISTS agent_maintenance_leases (
         server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
         token_hash TEXT NOT NULL CHECK(length(token_hash)=64),
@@ -44,14 +46,14 @@ def migrate_agent_maintenance(db) -> None:
     )""")
 
 
-class AgentMaintenanceStore:
+class AgentMaintenanceStore(StoreContext):
     @staticmethod
-    def _agent_maintenance_active(db, server_id: str, now: int) -> bool:
+    def _agent_maintenance_active(db: sqlite3.Connection, server_id: str, now: int) -> bool:
         return db.execute("""SELECT 1 FROM agent_maintenance_leases
             WHERE server_id=? AND expires_at>? LIMIT 1""", (server_id, now)).fetchone() is not None
 
     @staticmethod
-    def _agent_maintenance_credential(db, server_id: str, agent_token: str) -> bool:
+    def _agent_maintenance_credential(db: sqlite3.Connection, server_id: str, agent_token: str) -> bool:
         if not isinstance(agent_token, str) or not agent_token or len(agent_token) > 256:
             return False
         row = db.execute("SELECT agent_token_hash FROM servers WHERE id=?", (server_id,)).fetchone()
@@ -61,7 +63,7 @@ class AgentMaintenanceStore:
                                     hashlib.sha256(agent_token.encode()).hexdigest()))
 
     @classmethod
-    def _reject_agent_maintenance(cls, db, server_id: str, now: int) -> None:
+    def _reject_agent_maintenance(cls, db: sqlite3.Connection, server_id: str, now: int) -> None:
         if cls._agent_maintenance_active(db, server_id, now):
             raise MaintenanceLeaseBusy("Agent maintenance is in progress")
 
@@ -73,7 +75,7 @@ class AgentMaintenanceStore:
     def acquire_agent_maintenance_lease(self, server_id: str, agent_token: str,
                                         bundle_manifest_sha256: str, *,
                                         hub_epoch: str, relays_active: bool,
-                                        now: int | None = None) -> dict | None:
+                                        now: int | None = None) -> dict[str, object] | None:
         """Reserve one server under a write transaction; caller holds relay lock.
 
         Returning None means the Agent credential changed. The HTTP caller
@@ -123,7 +125,7 @@ class AgentMaintenanceStore:
     def renew_agent_maintenance_lease(self, server_id: str, agent_token: str,
                                       lease_token: str, *, hub_epoch: str,
                                       bundle_manifest_sha256: str,
-                                      now: int | None = None) -> dict | None:
+                                      now: int | None = None) -> dict[str, object] | None:
         if not isinstance(lease_token, str) or _TOKEN.fullmatch(lease_token) is None:
             raise MaintenanceLeaseInvalid("Invalid maintenance lease token")
         now = int(time.time()) if now is None else now

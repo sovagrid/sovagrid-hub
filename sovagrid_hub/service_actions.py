@@ -6,6 +6,18 @@ from __future__ import annotations
 
 import json
 import re
+from typing import TypedDict
+
+from .job_types import JobSnapshot
+
+
+class ServiceControlStatus(TypedDict):
+    source_status: str
+    unit: str
+    observed_at: int | None
+    load_state: str | None
+    active_state: str | None
+    sub_state: str | None
 
 
 HELPER = "/usr/local/bin/sovagrid-service-ctl"
@@ -61,8 +73,8 @@ def is_service_command(command: str) -> bool:
         return False
 
 
-def _unique_pairs(pairs):
-    result = {}
+def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
             raise ValueError("Duplicate service result field")
@@ -70,10 +82,10 @@ def _unique_pairs(pairs):
     return result
 
 
-def control_status(job: dict | None, now: int, unit: str) -> dict:
+def control_status(job: JobSnapshot | None, now: int, unit: str) -> ServiceControlStatus:
     """Project only a fresh, successful status for the exact requested unit."""
     unit = _unit(unit)
-    unavailable = {"source_status": "unavailable", "unit": unit,
+    unavailable: ServiceControlStatus = {"source_status": "unavailable", "unit": unit,
                    "observed_at": None, "load_state": None,
                    "active_state": None, "sub_state": None}
     if not job or job.get("state") != "succeeded" or job.get("exit_code") != 0:

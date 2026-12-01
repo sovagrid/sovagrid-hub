@@ -54,7 +54,7 @@ class HubHandler(
     server_version = f"SovaGridHub/{__version__}"
     sys_version = ""
 
-    def _get(self):
+    def _get(self) -> None:
         url = urlsplit(self.path)
         if self._get_public(url):
             return
@@ -117,7 +117,7 @@ class HubHandler(
             return
         self._error(404, "Not found")
 
-    def _post(self):
+    def _post(self) -> None:
         self._body_auth = None
         url = urlsplit(self.path)
         if self._monitoring_source(url):
@@ -170,7 +170,7 @@ class HubHandler(
             return
         self._error(404, "Not found")
 
-    def _delete(self):
+    def _delete(self) -> None:
         url = urlsplit(self.path)
         if self._delete_session(url):
             return

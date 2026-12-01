@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import hashlib
 import hmac
 import os
@@ -11,8 +12,14 @@ import re
 import secrets
 import stat
 import time
+from pathlib import Path
+from typing import TypeGuard, cast
 
 from .auth import password_digest
+from .auth_types import (
+    AccountChange, FactorProof, FactorState, MfaChallenge, MfaSetup, MfaStatus, ProofResult,
+)
+from .persistence.context import StoreContext
 
 CHALLENGE_SECONDS = 180
 SETUP_SECONDS = 300
@@ -24,12 +31,12 @@ EPHEMERAL_TABLES = ("mfa_challenges", "mfa_setups", "mfa_attempts")
 
 
 class MfaError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
 
 
-def migrate_mfa(db):
+def migrate_mfa(db: sqlite3.Connection) -> None:
     db.execute("""CREATE TABLE IF NOT EXISTS mfa_factors(
         user_id TEXT PRIMARY KEY REFERENCES hub_users(id) ON DELETE CASCADE,
         secret BLOB NOT NULL, last_timecode INTEGER NOT NULL)""")
@@ -52,7 +59,7 @@ def migrate_mfa(db):
         bucket TEXT PRIMARY KEY, started_at INTEGER NOT NULL, attempts INTEGER NOT NULL)""")
 
 
-def read_key_file(path):
+def read_key_file(path: str | Path) -> bytes:
     """Read exactly 32 random bytes from a private file owned by this service."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
@@ -66,15 +73,15 @@ def read_key_file(path):
     return key
 
 
-def _token_hash(token):
+def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
-def _valid_token(value):
+def _valid_token(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and TOKEN_RE.fullmatch(value) is not None
 
 
-def validate_proof(method, code):
+def validate_proof(method: object, code: object) -> str:
     if not isinstance(method, str) or not isinstance(code, str):
         raise MfaError(400, "Invalid second-factor fields")
     if method == "totp" and TOTP_RE.fullmatch(code):
@@ -84,7 +91,7 @@ def validate_proof(method, code):
     raise MfaError(400, "Invalid second-factor fields")
 
 
-def validate_factor_password(password):
+def validate_factor_password(password: object) -> None:
     if not isinstance(password, str) or not 1 <= len(password) <= 1024:
         raise MfaError(400, "Invalid password field")
     try:
@@ -94,7 +101,7 @@ def validate_factor_password(password):
 
 
 class MfaCrypto:
-    def __init__(self, key):
+    def __init__(self, key: bytes) -> None:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         import pyotp
 
@@ -104,18 +111,18 @@ class MfaCrypto:
         self._recovery_key = hmac.digest(key, b"SovaGrid Hub MFA recovery key v1", "sha256")
         self._otp = pyotp
 
-    def new_secret(self):
+    def new_secret(self) -> str:
         return self._otp.random_base32()
 
-    def provisioning_uri(self, secret, username):
+    def provisioning_uri(self, secret: str, username: str) -> str:
         return self._otp.TOTP(secret).provisioning_uri(name=username, issuer_name="SovaGrid")
 
-    def seal(self, secret, user_id, purpose):
+    def seal(self, secret: str, user_id: str, purpose: str) -> bytes:
         nonce = secrets.token_bytes(12)
         aad = f"sovagrid-hub-mfa:v1:{user_id}:{purpose}".encode("ascii")
         return nonce + self._cipher.encrypt(nonce, secret.encode("ascii"), aad)
 
-    def open(self, payload, user_id, purpose):
+    def open(self, payload: bytes, user_id: str, purpose: str) -> str:
         from cryptography.exceptions import InvalidTag
 
         aad = f"sovagrid-hub-mfa:v1:{user_id}:{purpose}".encode("ascii")
@@ -124,25 +131,26 @@ class MfaCrypto:
         except (InvalidTag, TypeError, ValueError):
             raise MfaError(503, "Second factor is unavailable") from None
 
-    def timecode(self, secret, code, now):
+    def timecode(self, secret: str, code: str, now: int) -> int | None:
         try:
             return self._otp.TOTP(secret).verify_and_get_timecode(code, for_time=now, valid_window=1)
         except self._otp.OTPVerificationError:
             return None
 
-    def recovery_hash(self, user_id, code):
+    def recovery_hash(self, user_id: str, code: str) -> str:
         return hmac.new(self._recovery_key, f"{user_id}:{code}".encode("ascii"), "sha256").hexdigest()
 
 
-class MfaStore:
+class MfaStore(StoreContext):
     """Used with the AccountStore transaction and session helpers."""
 
-    def _mfa_backend(self):
+    def _mfa_backend(self) -> MfaCrypto:
         if self._mfa_crypto is None:
             raise MfaError(503, "Second factor is unavailable")
         return self._mfa_crypto
 
-    def _new_mfa_challenge(self, db, user, login_kind, now):
+    def _new_mfa_challenge(self, db: sqlite3.Connection, user: sqlite3.Row,
+                           login_kind: str, now: int) -> MfaChallenge | None:
         if not db.execute("SELECT 1 FROM mfa_factors WHERE user_id=?", (user["id"],)).fetchone():
             return None
         db.execute("DELETE FROM mfa_challenges WHERE expires_at<=?", (now,))
@@ -156,7 +164,7 @@ class MfaStore:
         return {"id": identity, "expires_at": expires, "methods": list(METHODS)}
 
     @staticmethod
-    def _mfa_attempt(db, user_id, source, now):
+    def _mfa_attempt(db: sqlite3.Connection, user_id: str | None, source: str, now: int) -> bool:
         """Share budgets across open challenges, even through different workers."""
         cutoff = now - 60
         db.execute("DELETE FROM mfa_attempts WHERE started_at<=?", (cutoff,))
@@ -176,7 +184,8 @@ class MfaStore:
                 ON CONFLICT(bucket) DO UPDATE SET attempts=attempts+1""", (bucket, now))
         return True
 
-    def _consume_mfa_proof(self, db, user_id, factor, method, code, now):
+    def _consume_mfa_proof(self, db: sqlite3.Connection, user_id: str, factor: sqlite3.Row,
+                           method: str, code: str, now: int) -> bool:
         backend = self._mfa_backend()
         if method == "recovery_code":
             digest = backend.recovery_hash(user_id, code)
@@ -189,7 +198,8 @@ class MfaStore:
         return bool(db.execute("UPDATE mfa_factors SET last_timecode=? WHERE user_id=? AND last_timecode<?",
                                (matched, user_id, matched)).rowcount)
 
-    def complete_mfa_challenge(self, identity, method, code, source, now=None):
+    def complete_mfa_challenge(self, identity: object, method: str, code: object, source: str,
+                               now: int | None=None) -> ProofResult[tuple[str, int]]:
         if not _valid_token(identity):
             raise MfaError(400, "Invalid challenge identifier")
         code = validate_proof(method, code)
@@ -206,6 +216,7 @@ class MfaStore:
             if (user is None or not now < user["challenge_expires"] <= now + CHALLENGE_SECONDS
                     or not user["enabled"] or user["revision"] != user["user_revision"]):
                 return "invalid", None
+            user_id = cast(str, user_id)
             if user["login_kind"] == "ssh":
                 acl = db.execute("SELECT mode FROM user_server_policies WHERE user_id=?",
                                  (user_id,)).fetchone()
@@ -218,11 +229,11 @@ class MfaStore:
             return "ok", self._create_authenticated_session(db, user, user["login_kind"], now)
 
     @staticmethod
-    def _mfa_factor(db, user_id):
-        return db.execute("SELECT secret,last_timecode FROM mfa_factors WHERE user_id=?",
-                          (user_id,)).fetchone()
+    def _mfa_factor(db: sqlite3.Connection, user_id: str) -> sqlite3.Row | None:
+        return cast(sqlite3.Row | None, db.execute("SELECT secret,last_timecode FROM mfa_factors WHERE user_id=?",
+                          (user_id,)).fetchone())
 
-    def mfa_status(self, session_token):
+    def mfa_status(self, session_token: str) -> MfaStatus:
         with self.connection() as db:
             db.execute("BEGIN")
             row = self._require_role_session(db, session_token, "viewer")
@@ -231,7 +242,8 @@ class MfaStore:
             return {"enabled": self._mfa_factor(db, row["id"]) is not None,
                     "recovery_codes_remaining": count, "setup_available": self._mfa_enrollment}
 
-    def _factor_operation(self, db, row, password, proof, source, now, *, protected):
+    def _factor_operation(self, db: sqlite3.Connection, row: sqlite3.Row, password: str,
+                           proof: FactorProof | None, source: str, now: int, *, protected: bool) -> FactorState:
         if not self._mfa_attempt(db, row["id"], source, now):
             return "rate_limited"
         factor = self._mfa_factor(db, row["id"])
@@ -242,7 +254,8 @@ class MfaStore:
         return ("ok" if proof is not None
                 and self._consume_mfa_proof(db, row["id"], factor, *proof, now) else "invalid")
 
-    def begin_mfa_setup(self, session_token, password, proof, source, now=None):
+    def begin_mfa_setup(self, session_token: str, password: str, proof: FactorProof | None,
+                        source: str, now: int | None=None) -> ProofResult[MfaSetup]:
         backend = self._require_mfa_enrollment()
         now = int(time.time()) if now is None else now
         with self.connection() as db:
@@ -259,15 +272,16 @@ class MfaStore:
             db.execute("INSERT INTO mfa_setups VALUES (?,?,?,?,?,?)",
                        (row["id"], row["token_hash"], identity_hash, row["revision"], expires,
                         backend.seal(secret, row["id"], "setup:" + identity_hash)))
-            return "ok", {"id": identity, "expires_at": expires, "secret": secret,
-                          "provisioning_uri": backend.provisioning_uri(secret, row["username"])}
+            setup: MfaSetup = {"id": identity, "expires_at": expires, "secret": secret,
+                               "provisioning_uri": backend.provisioning_uri(secret, row["username"])}
+            return "ok", setup
 
-    def _require_mfa_enrollment(self):
+    def _require_mfa_enrollment(self) -> MfaCrypto:
         if not self._mfa_enrollment:
             raise MfaError(503, "Second-factor settings are unavailable")
         return self._mfa_backend()
 
-    def _replace_recovery_codes(self, db, user_id):
+    def _replace_recovery_codes(self, db: sqlite3.Connection, user_id: str) -> list[str]:
         backend = self._mfa_backend()
         raw = [secrets.token_hex(16) for _ in range(10)]
         db.execute("DELETE FROM mfa_recovery_codes WHERE user_id=?", (user_id,))
@@ -275,13 +289,15 @@ class MfaStore:
                        [(user_id, backend.recovery_hash(user_id, code)) for code in raw])
         return ["-".join(code[index:index + 8] for index in range(0, 32, 8)) for code in raw]
 
-    def _finish_mfa_change(self, db, row, action, now):
+    def _finish_mfa_change(self, db: sqlite3.Connection, row: sqlite3.Row,
+                           action: str, now: int) -> tuple[AccountChange, list[str]]:
         hashes, jobs, cancelled = self._revoke_user_sessions(db, row["id"], now)
         self._audit_account(db, row, action, subject_id=row["id"],
                             details={"queued_web_jobs_cancelled": cancelled}, now=now)
         return {"sessions_revoked": True, "_revoked_hashes": hashes}, jobs
 
-    def confirm_mfa_setup(self, session_token, identity, code, source, now=None):
+    def confirm_mfa_setup(self, session_token: str, identity: object, code: object, source: str,
+                          now: int | None=None) -> ProofResult[AccountChange]:
         backend = self._require_mfa_enrollment()
         if not _valid_token(identity):
             raise MfaError(400, "Invalid setup identifier")
@@ -310,18 +326,21 @@ class MfaStore:
                 result, jobs = self._finish_mfa_change(db, row, "mfa_configured", now)
             for job in jobs:
                 self._journal_outputs.pop(job, None)
-            return "ok", {**result, "recovery_codes": codes}
+            change: AccountChange = {**result, "recovery_codes": codes}
+            return "ok", change
 
-    def change_mfa_factor(self, session_token, password, proof, operation, source, now=None):
+    def change_mfa_factor(self, session_token: str, password: str, proof: FactorProof | None,
+                          operation: str, source: str, now: int | None=None) -> ProofResult[AccountChange]:
         self._require_mfa_enrollment()
         now = int(time.time()) if now is None else now
         with self._journal_lock:
             with self.connection() as db:
                 db.execute("BEGIN IMMEDIATE")
                 row = self._require_role_session(db, session_token, "viewer", now=now)
-                result = self._factor_operation(db, row, password, proof, source, now, protected=True)
-                if result != "ok":
-                    return result, None
+                factor_state = self._factor_operation(db, row, password, proof, source, now, protected=True)
+                if factor_state != "ok":
+                    return factor_state, None
+                reply: AccountChange
                 if operation == "disable":
                     db.execute("DELETE FROM mfa_factors WHERE user_id=?", (row["id"],))
                     reply = {"enabled": False}
@@ -332,9 +351,10 @@ class MfaStore:
                 result, jobs = self._finish_mfa_change(db, row, action, now)
             for job in jobs:
                 self._journal_outputs.pop(job, None)
-            return "ok", {**result, **reply}
+            change: AccountChange = {**result, **reply}
+            return "ok", change
 
-    def reset_mfa_locally(self, username):
+    def reset_mfa_locally(self, username: str) -> bool:
         if os.getpid() != 1 or os.getuid() != 10001 or os.geteuid() != 10001:
             raise PermissionError("MFA reset requires the host-authorized one-shot Hub container")
         now = int(time.time())

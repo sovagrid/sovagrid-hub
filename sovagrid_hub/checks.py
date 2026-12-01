@@ -7,11 +7,13 @@ viewer/operator summaries contain fixed typed results rather than remote text.
 """
 from __future__ import annotations
 
+import sqlite3
 import hashlib
 import hmac
 import json
 import time
 import uuid
+from typing import cast, overload
 
 from .auth import AuthenticationError
 from .check_protocol import (
@@ -33,18 +35,23 @@ from .check_protocol import (
     validate_result as validate_result,
 )
 from .persistence.check_incidents import evaluate_check_incidents
+from .persistence.context import StoreContext
+from .check_types import (
+    CheckAccepted, CheckConfig, CheckDefinition, CheckHistory, ChecksSummary, CheckSummary,
+    HttpCheck, LeaseEnvelope, ReceivedCheckResult, ScheduledCheck,
+)
 
 HISTORY_LIMIT = 60
 LEASE_SECONDS = 90
 
 
 class CheckError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
 
 
-def migrate_checks(db):
+def migrate_checks(db: sqlite3.Connection) -> None:
     """Use the caller's transaction; executescript would commit its DDL early."""
     db.execute("""CREATE TABLE IF NOT EXISTS server_check_configs (
         server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
@@ -66,16 +73,16 @@ def migrate_checks(db):
     db.execute("CREATE INDEX IF NOT EXISTS check_results_recent ON check_results(server_id,check_id,id DESC)")
 
 
-class CheckStore:
+class CheckStore(StoreContext):
     """Mixin using Store.connection, account authorization and audit helpers."""
 
     @staticmethod
-    def _check_server(db, server_id):
+    def _check_server(db: sqlite3.Connection, server_id: str) -> None:
         if db.execute("SELECT 1 FROM servers WHERE id=?", (server_id,)).fetchone() is None:
             raise CheckError(404, "Server not found")
 
     @staticmethod
-    def _check_agent(db, server_id, token):
+    def _check_agent(db: sqlite3.Connection, server_id: str, token: str) -> str:
         if not isinstance(token, str) or not token or len(token) > 256:
             raise AuthenticationError("Unauthorized")
         row = db.execute("SELECT agent_token_hash FROM servers WHERE id=?", (server_id,)).fetchone()
@@ -85,22 +92,23 @@ class CheckStore:
         return digest
 
     @staticmethod
-    def _check_config(db, server_id):
+    def _check_config(db: sqlite3.Connection, server_id: str) -> tuple[int, int | None]:
         row = db.execute("SELECT revision,worker_seen_at FROM server_check_configs WHERE server_id=?", (server_id,)).fetchone()
         return (row["revision"], row["worker_seen_at"]) if row else (0, None)
 
     @staticmethod
-    def _check_definitions(db, server_id):
-        return [json.loads(row[0]) for row in db.execute(
+    def _check_definitions(db: sqlite3.Connection, server_id: str) -> list[CheckDefinition]:
+        return [cast(CheckDefinition, json.loads(row[0])) for row in db.execute(
             "SELECT definition_json FROM server_checks WHERE server_id=? ORDER BY position,check_id", (server_id,))]
 
-    def _retire_check_alert(self, db, server_id, check_id, now, name, *, tls_only=False):
+    def _retire_check_alert(self, db: sqlite3.Connection, server_id: str, check_id: str,
+                            now: int, name: str, *, tls_only: bool=False) -> None:
         """An administrative change ends the old target without claiming recovery."""
         if not tls_only:
             self._retire_incident(db, server_id, f"check:{check_id}", now, subject=name)
         self._retire_incident(db, server_id, f"tls:{check_id}", now, subject=name)
 
-    def check_config(self, server_id, *, session_token=None):
+    def check_config(self, server_id: str, *, session_token: str | None=None) -> CheckConfig:
         with self.connection() as db:
             db.execute("BEGIN")
             self._require_server_session(db, session_token, server_id, "admin")
@@ -108,7 +116,8 @@ class CheckStore:
             revision, _ = self._check_config(db, server_id)
             return {"server_id": server_id, "revision": revision, "checks": self._check_definitions(db, server_id)}
 
-    def save_check_config(self, server_id, payload, *, session_token=None, now=None):
+    def save_check_config(self, server_id: str, payload: object, *, session_token: str | None=None,
+                          now: int | None=None) -> CheckConfig:
         revision, checks = validate_config(payload)
         now = int(time.time()) if now is None else now
         with self.connection() as db:
@@ -133,7 +142,7 @@ class CheckStore:
                 if previous is not None and not changed_endpoint and item["kind"] == "http":
                     for key in ("tls_alert_days", "ca_cert_der_b64"):
                         if key not in item and key in previous:
-                            item = dict(item, **{key: previous[key]})
+                            item = cast(HttpCheck, dict(item, **{key: previous[key]}))
                     checks[position] = item
                     _validate_lease_size(item)
                 changed_target = changed_endpoint or (previous is not None and
@@ -166,7 +175,8 @@ class CheckStore:
                     ("id", "kind", "enabled", "interval_seconds", "timeout_seconds")} for item in checks]}, now=now)
             return {"server_id": server_id, "revision": revision + 1, "checks": checks}
 
-    def run_check(self, server_id, check_id, payload, *, session_token=None, now=None):
+    def run_check(self, server_id: str, check_id: str, payload: object, *, session_token: str | None=None,
+                  now: int | None=None) -> ScheduledCheck:
         canonical_uuid(check_id)
         if not isinstance(payload, dict) or set(payload) != {"revision"} or not _integer(payload["revision"], 0, 2**63 - 1):
             raise ValueError("Expected check configuration revision")
@@ -190,11 +200,20 @@ class CheckStore:
             self._audit_account(db, identity, "check_run_requested", server_id, check_id, now=now)
             return {"server_id": server_id, "check_id": check_id, "scheduled": True}
 
+    @overload
     @staticmethod
-    def _public_check_result(row):
-        return dict(json.loads(row["result_json"]), received_at=row["received_at"]) if row else None
+    def _public_check_result(row: sqlite3.Row) -> ReceivedCheckResult: ...
 
-    def checks_summary(self, server_id, *, session_token=None, bot=None, now=None):
+    @overload
+    @staticmethod
+    def _public_check_result(row: None) -> None: ...
+
+    @staticmethod
+    def _public_check_result(row: sqlite3.Row | None) -> ReceivedCheckResult | None:
+        return cast(ReceivedCheckResult, dict(json.loads(row["result_json"]), received_at=row["received_at"])) if row else None
+
+    def checks_summary(self, server_id: str, *, session_token: str | None=None,
+                       bot: tuple[int, int] | None=None, now: int | None=None) -> ChecksSummary:
         now = int(time.time()) if now is None else now
         with self.connection() as db:
             db.execute("BEGIN")
@@ -204,7 +223,7 @@ class CheckStore:
             self._check_server(db, server_id)
             revision, seen = self._check_config(db, server_id)
             offline = self._monitoring_settings(db)["offline_seconds"]
-            result = []
+            result: list[CheckSummary] = []
             for item in self._check_definitions(db, server_id):
                 latest = self._public_check_result(db.execute("SELECT * FROM check_results WHERE server_id=? AND check_id=? ORDER BY id DESC LIMIT 1", (server_id,item["id"])).fetchone())
                 if not item["enabled"]:
@@ -216,11 +235,12 @@ class CheckStore:
                     state = "stale"
                 else:
                     state = latest["status"]
-                result.append({**{key: item[key] for key in ("id", "name", "kind", "enabled", "interval_seconds", "timeout_seconds")},
-                               "tls_alert_days": item.get("tls_alert_days"), "latest": latest, "state": state})
+                result.append(cast(CheckSummary, {**{key: item[key] for key in ("id", "name", "kind", "enabled", "interval_seconds", "timeout_seconds")},
+                               "tls_alert_days": item.get("tls_alert_days"), "latest": latest, "state": state}))
             return {"server_id": server_id, "revision": revision, "worker_seen_at": seen, "checks": result}
 
-    def check_history(self, server_id, check_id, limit=60, *, session_token=None):
+    def check_history(self, server_id: str, check_id: str, limit: int=60, *,
+                       session_token: str | None=None) -> CheckHistory:
         canonical_uuid(check_id)
         if not _integer(limit, 1, HISTORY_LIMIT):
             raise ValueError("Check history limit must be between 1 and 60")
@@ -233,7 +253,8 @@ class CheckStore:
             rows = db.execute("SELECT * FROM check_results WHERE server_id=? AND check_id=? ORDER BY id DESC LIMIT ?", (server_id,check_id,limit))
             return {"server_id": server_id, "check_id": check_id, "results": [self._public_check_result(row) for row in rows]}
 
-    def claim_check(self, server_id, token, payload, *, now=None):
+    def claim_check(self, server_id: str, token: str, payload: object, *,
+                    now: int | None=None) -> LeaseEnvelope:
         if not isinstance(payload, dict) or set(payload) != {"protocol"} or type(payload["protocol"]) is not int or payload["protocol"] != 1:
             raise ValueError("Expected check protocol 1")
         now = int(time.time()) if now is None else now
@@ -261,7 +282,8 @@ class CheckStore:
                 )
             return {"lease": None}
 
-    def record_check_result(self, server_id, check_id, token, payload, *, now=None):
+    def record_check_result(self, server_id: str, check_id: str, token: str, payload: object, *,
+                            now: int | None=None) -> CheckAccepted:
         canonical_uuid(check_id)
         now = int(time.time()) if now is None else now
         with self.connection() as db:

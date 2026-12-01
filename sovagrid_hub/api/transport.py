@@ -10,6 +10,7 @@ import logging
 import re
 import socket
 import time
+from collections.abc import Mapping
 from urllib.parse import urlsplit
 from ..auth import AuthenticationError, AuthorizationError, UserConflict, ROLES
 from ..checks import CheckError
@@ -17,17 +18,21 @@ from ..enrollment import EnrollmentError
 from ..mfa import MfaError
 from ..server_acl import AccessConflict
 from .constants import MAX_BODY, READ_TIMEOUT_SECONDS
+from .context import HandlerContext
 
 
-class HTTPTransportMixin:
-    def setup(self):
+class HTTPTransportMixin(HandlerContext):
+    _body_auth: tuple[str, str | None] | None
+
+    def setup(self) -> None:
         self.request.settimeout(READ_TIMEOUT_SECONDS)
-        super().setup()
+        # The concrete HubHandler adds BaseHTTPRequestHandler after this mixin.
+        super().setup()  # type: ignore[safe-super]
 
-    def log_message(self, format, *args):
+    def log_message(self, format: str, *args: object) -> None:
         logging.info("HTTP %s", format % args)
 
-    def _send(self, status: int, payload: dict, *, headers: dict[str, str] | None = None):
+    def _send(self, status: int, payload: object, *, headers: Mapping[str, str] | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -40,10 +45,10 @@ class HTTPTransportMixin:
         self.end_headers()
         self.wfile.write(body)
 
-    def _error(self, status: int, message: str):
+    def _error(self, status: int, message: str) -> None:
         self._send(status, {"error": message})
 
-    def _body(self, max_size: int = MAX_BODY, *, reject_duplicate_keys: bool = False):
+    def _body(self, max_size: int = MAX_BODY, *, reject_duplicate_keys: bool = False) -> object | None:
         if self.headers.get_content_type() != "application/json":
             self._error(415, "Content-Type must be application/json")
             return None
@@ -69,14 +74,14 @@ class HTTPTransportMixin:
                     return None
                 body.extend(chunk)
             self.connection.settimeout(READ_TIMEOUT_SECONDS)
-            def unique_object(pairs):
-                result = {}
+            def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+                result: dict[str, object] = {}
                 for key, value in pairs:
                     if key in result:
                         raise ValueError("Duplicate JSON field")
                     result[key] = value
                 return result
-            payload = json.loads(body, object_pairs_hook=unique_object if reject_duplicate_keys else None)
+            payload: object = json.loads(body, object_pairs_hook=unique_object if reject_duplicate_keys else None)
             if payload is None:
                 self._error(400, "Expected a JSON request body")
                 return None
@@ -172,7 +177,7 @@ class HTTPTransportMixin:
             return False
         return True
 
-    def _dispatch(self, name):
+    def _dispatch(self, name: str) -> None:
         try:
             getattr(self, "_" + name)()
         except AuthenticationError:
@@ -186,17 +191,17 @@ class HTTPTransportMixin:
         except (CheckError, EnrollmentError, MfaError) as exc:
             self._error(exc.status, str(exc))
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         self._dispatch("get")
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         self._dispatch("post")
 
-    def do_PUT(self):
+    def do_PUT(self) -> None:
         self._dispatch("put")
 
-    def do_DELETE(self):
+    def do_DELETE(self) -> None:
         self._dispatch("delete")
 
-    def do_PATCH(self):
+    def do_PATCH(self) -> None:
         self._dispatch("patch")

@@ -2,12 +2,16 @@
 # Copyright (C) 2026 Jigokuraku01
 """Serve only the isolated local Prometheus scraper."""
 
+from ..context import HandlerContext
 from ...detailed_monitoring import DetailedMonitoringError
 from ...managed_monitoring import EXPORT_PATH
 
+from urllib.parse import SplitResult
 
-class ManagedMonitoringRoutes:
-    def _get_managed_scrape(self, url):
+
+
+class ManagedMonitoringRoutes(HandlerContext):
+    def _get_managed_scrape(self, url: SplitResult) -> bool:
         if url.path != EXPORT_PATH:
             return False
         if self.client_address[0] not in ("127.0.0.1", "::1") or url.query:

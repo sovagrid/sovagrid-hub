@@ -37,7 +37,7 @@ def _freshness(timestamp: int, now: int) -> str:
     return "ok" if 0 <= now - timestamp <= 90 else "stale"
 
 
-def _docker(snapshot: dict, timestamp: int, now: int) -> tuple[str, list[dict]]:
+def _docker(snapshot: dict[str, object], timestamp: int, now: int) -> tuple[str, list[dict[str, object]]]:
     try:
         if snapshot.get("source") != "docker_cli" or snapshot.get("source_status") not in {"ok", "error"}:
             raise ValueError("Invalid Docker source")
@@ -74,7 +74,7 @@ def _docker(snapshot: dict, timestamp: int, now: int) -> tuple[str, list[dict]]:
         return "error", []
 
 
-def _managed(snapshot: dict, timestamp: int, now: int) -> dict:
+def _managed(snapshot: dict[str, object], timestamp: int, now: int) -> dict[str, object]:
     source = snapshot.get("managed")
     if source is None:
         return {"source_status": "unavailable", "instances": []}
@@ -126,14 +126,14 @@ def _managed(snapshot: dict, timestamp: int, now: int) -> dict:
         return {"source_status": "error", "instances": []}
 
 
-def empty_vpn_status(source_status: str = "unavailable") -> dict:
+def empty_vpn_status(source_status: str = "unavailable") -> dict[str, object]:
     return {"schema_version": 1, "collected_at": None, "source_status": source_status,
             "services": [], "managed": {"source_status": source_status, "instances": []},
             "amnezia_details": {"schema_version": 1, "source_status": source_status,
                                 "services": []}}
 
 
-def project_vpn_status(snapshot: object, now: int | None = None) -> dict:
+def project_vpn_status(snapshot: object, now: int | None = None) -> dict[str, object]:
     """Strip every unknown field from a root or Agent-provided VPN snapshot."""
     now = int(time.time()) if now is None else now
     try:
@@ -151,7 +151,7 @@ def project_vpn_status(snapshot: object, now: int | None = None) -> dict:
         return empty_vpn_status("error")
 
 
-def read_vpn_status(path: str | Path, now: int | None = None) -> dict:
+def read_vpn_status(path: str | Path, now: int | None = None) -> dict[str, object]:
     """Return a fixed public schema; failure in one source leaves the other."""
     try:
         with open(path, "rb") as stream:
