@@ -15,6 +15,7 @@ from ..constants import BUNDLE_MANIFEST_SHA256
 
 class UpdateRoutes(HandlerContext):
     def _get_updates(self, url: SplitResult) -> bool:
+        result: object
         if url.path == "/api/v1/release-feed":
             if not self._admin():
                 return True

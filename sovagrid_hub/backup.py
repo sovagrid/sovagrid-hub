@@ -32,6 +32,8 @@ import threading
 import time
 from urllib.parse import quote
 import uuid
+from typing import Iterator, Mapping, cast
+from .backup_types import (BackupManifest, FileFingerprint, FingerprintMap, RestorePlan, RestorePreview, SnapshotSummary, TokenDigest, VerifiedSnapshot)
 
 from .amnezia_actions import TARGETS as AMNEZIA_TARGETS
 from .amnezia_actions import status_command as amnezia_status_command
@@ -154,7 +156,7 @@ def _copy_private(source: Path, destination: Path, uid: int, gid: int,
         raise BackupError("FILE_UNAVAILABLE") from exc
 
 
-def _json_bytes(value: dict[str, object]) -> bytes:
+def _json_bytes(value: Mapping[str, object]) -> bytes:
     return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
 
 
@@ -162,7 +164,7 @@ def _sqlite_uri(path: Path, options: str) -> str:
     return "file:" + quote(str(path), safe="/") + "?" + options
 
 
-def _unique(pairs: list[tuple[str, object]]):
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     value = {}
     for key, item in pairs:
         if key in value:
@@ -198,7 +200,7 @@ def _exchange_directories(left: Path, right: Path) -> None:
         raise BackupError("RESTORE_SWAP_FAILED")
 
 
-def _fingerprint_file(path: Path, uid: int, gid: int, maximum: int) -> dict[str, object]:
+def _fingerprint_file(path: Path, uid: int, gid: int, maximum: int) -> FileFingerprint:
     """Include inode metadata so a same-content replacement invalidates a review."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -241,7 +243,7 @@ class HubBackups:
         # snapshot, exchange and restart. Its calls back into this class must
         # reuse that lock rather than deadlock on a second open file description.
         self._restore_lock_depth = 0
-        self._restore_lock_owner = None
+        self._restore_lock_owner: int | None = None
         self.root_uid = 0 if require_root else os.geteuid()
         self.root_gid = 0 if require_root else os.getegid()
         if require_root:
@@ -339,7 +341,7 @@ class HubBackups:
                 raise BackupError("INSUFFICIENT_SPACE")
             output = stage / "hub.sqlite"
             with closing(sqlite3.connect(output)) as copy:
-                def progress(_status, _remaining, total) -> None:
+                def progress(_status: int, _remaining: int, total: int) -> None:
                     if total * page_size > MAX_DATABASE_BYTES:
                         raise BackupError("SIZE_LIMIT")
                 db.backup(copy, pages=256, progress=progress, sleep=0.05)
@@ -358,7 +360,7 @@ class HubBackups:
                     (managed is not None and self._token_bytes(managed) != token_before)):
                 raise BackupError("TOKEN_CHANGED")
         if token_before is not None:
-            token = stage / (source_name + "-telegram-bot-token")
+            token = stage / (cast(str, source_name) + "-telegram-bot-token")
             fd = os.open(token, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             try:
                 with os.fdopen(fd, "wb") as stream:
@@ -370,7 +372,7 @@ class HubBackups:
         _check_database(output)
         _check_token_database(output, token_before)
         if set(path.name for path in stage.iterdir()) != (
-                {"hub.sqlite"} | ({source_name + "-telegram-bot-token"}
+                {"hub.sqlite"} | ({cast(str, source_name) + "-telegram-bot-token"}
                                   if token_before is not None else set())):
             raise BackupError("UNEXPECTED_SNAPSHOT_FILE")
         fd = os.open(output, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -430,7 +432,7 @@ class HubBackups:
                 raise BackupError("SNAPSHOT_TIMEOUT")
             time.sleep(0.05)
 
-    def create(self, *, identity: str | None = None) -> dict[str, object]:
+    def create(self, *, identity: str | None = None) -> SnapshotSummary:
         # A root broker may reserve the exact result ID before starting a
         # long snapshot. Replaying its request can then inspect the same ID
         # rather than silently creating a second copy after a lost reply.
@@ -513,9 +515,9 @@ class HubBackups:
                     shutil.rmtree(path)
             raise
 
-    def _manifest(self, identity: str, directory: Path) -> dict[str, object]:
+    def _manifest(self, identity: str, directory: Path) -> BackupManifest:
         db_size, db_hash = _digest(directory / "hub.sqlite", maximum=MAX_DATABASE_BYTES)
-        token = None
+        token: TokenDigest | None = None
         for source in ("managed", "external"):
             token_file = directory / (source + "-telegram-bot-token")
             if token_file.exists():
@@ -527,7 +529,7 @@ class HubBackups:
                 "database": {"size": db_size, "sha256": db_hash},
                 "telegram_token": token}
 
-    def verify(self, identity: str) -> dict[str, object]:
+    def verify(self, identity: str) -> VerifiedSnapshot:
         self._backups(create=False)
         if not _canonical_id(identity):
             raise BackupError("INVALID_ID")
@@ -596,7 +598,7 @@ class HubBackups:
         return {"ids": names}
 
     @contextmanager
-    def _restore_lock(self):
+    def _restore_lock(self) -> Iterator[None]:
         """Serialize with both Blueprint update workers before touching Hub data."""
         if not self.require_root:
             yield
@@ -663,7 +665,7 @@ class HubBackups:
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise BackupError("HUB_STATE_UNAVAILABLE") from exc
 
-    def _source_fingerprint(self) -> dict[str, object]:
+    def _source_fingerprint(self) -> FingerprintMap:
         self._source()
         source = self._token_source(self.layout.data)
         if source is not None and source[0] == "external":
@@ -682,12 +684,13 @@ class HubBackups:
                                             self.hub_gid, maximum)
         return files
 
-    def _restore_target(self, identity: str) -> tuple[dict[str, object], bytes]:
+    def _restore_target(self, identity: str) -> tuple[BackupManifest, bytes]:
         self.verify(identity)
         directory = self.layout.backups / identity
         raw = _read_file(directory / "manifest.json", self.root_uid, self.root_gid,
                          0o600, MAX_MANIFEST_BYTES)
-        manifest = json.loads(raw)
+        # verify() has already checked this immutable root-owned manifest.
+        manifest = cast(BackupManifest, json.loads(raw))
         token = manifest["telegram_token"]
         if token is not None and token["source"] == "external":
             raise BackupError("EXTERNAL_TOKEN_RESTORE_UNSUPPORTED")
@@ -698,7 +701,7 @@ class HubBackups:
             raise BackupError("INVALID_ID")
         return self.layout.backups / (".restore-plan-" + identity + ".json")
 
-    def _read_plan(self, identity: str) -> dict[str, object]:
+    def _read_plan(self, identity: str) -> RestorePlan:
         raw = _read_file(self._plan_path(identity), self.root_uid, self.root_gid,
                          0o600, MAX_RESTORE_PLAN_BYTES)
         try:
@@ -718,9 +721,9 @@ class HubBackups:
                  not isinstance(value["restored_files"], dict)) or
                 raw != _json_bytes(value)):
             raise BackupError("INVALID_RESTORE_PLAN")
-        return value
+        return cast(RestorePlan, value)
 
-    def _write_plan(self, identity: str, value: dict[str, object], *, replace: bool) -> None:
+    def _write_plan(self, identity: str, value: RestorePlan, *, replace: bool) -> None:
         raw = _json_bytes(value)
         if len(raw) > MAX_RESTORE_PLAN_BYTES:
             raise BackupError("INVALID_RESTORE_PLAN")
@@ -743,7 +746,7 @@ class HubBackups:
             if replace and temporary.exists():
                 temporary.unlink()
 
-    def plan_restore(self, target_id: str) -> dict[str, object]:
+    def plan_restore(self, target_id: str) -> RestorePreview:
         """Make an offline safety snapshot and bind review to exact source inodes."""
         with self._restore_lock():
             self._require_offline()
@@ -758,7 +761,7 @@ class HubBackups:
             source_files = self._source_fingerprint()
             self._require_offline()
             identity = str(uuid.uuid4())
-            plan = {"format": 2, "id": identity, "target_id": target_id,
+            plan: RestorePlan = {"format": 2, "id": identity, "target_id": target_id,
                     "safety_id": safety["id"],
                     "target_manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
                     "source_files": source_files, "restored_files": None}
@@ -768,7 +771,7 @@ class HubBackups:
                     "telegram_token_included": target["telegram_token"] is not None,
                     "hub_must_remain_stopped": True}
 
-    def _checked_plan(self, plan_id: str) -> tuple[dict[str, object], dict[str, object]]:
+    def _checked_plan(self, plan_id: str) -> tuple[RestorePlan, BackupManifest]:
         self._backups(create=False)
         plan = self._read_plan(plan_id)
         self.verify(plan["safety_id"])
@@ -780,11 +783,11 @@ class HubBackups:
         self._require_compatible_terminal_policy(plan["safety_id"], target)
         return plan, target
 
-    def _require_compatible_terminal_policy(self, safety_id: str, target: dict[str, object]) -> None:
+    def _require_compatible_terminal_policy(self, safety_id: str, target: BackupManifest) -> None:
         if target["format"] == 1 and _backup_format(self.layout.backups / safety_id / "hub.sqlite") == 2:
             raise BackupError("TERMINAL_POLICY_RESTORE_UNSUPPORTED")
 
-    def _require_compatible_token(self, target_id: str, target: dict[str, object]) -> None:
+    def _require_compatible_token(self, target_id: str, target: BackupManifest) -> None:
         if target["telegram_token"] is None:
             return
         current = self._token_source(self.layout.data)
@@ -797,7 +800,7 @@ class HubBackups:
             raise BackupError("TOKEN_CHANGE_RESTORE_UNSUPPORTED")
 
     def _neutralize_restored_work(self, stage: Path, safety_id: str,
-                                   target: dict[str, object]) -> None:
+                                   target: BackupManifest) -> None:
         """Prevent restored jobs, approvals, sessions and alerts from replaying."""
         db_path = stage / "hub.sqlite"
         now = int(time.time())
@@ -850,9 +853,9 @@ class HubBackups:
             if "maintenance_deferred" in tables:
                 db.execute("DELETE FROM maintenance_deferred")
             if target["telegram_token"] is not None:
-                token_raw = _read_file(stage / "telegram-bot-token", self.hub_uid,
+                token_raw: bytes | None = _read_file(stage / "telegram-bot-token", self.hub_uid,
                                        self.hub_gid, 0o600, MAX_TOKEN_BYTES)
-                token_hash = hashlib.sha256(token_raw.removesuffix(b"\n")).hexdigest()
+                token_hash = hashlib.sha256(cast(bytes, token_raw).removesuffix(b"\n")).hexdigest()
                 safety_db = self.layout.backups / safety_id / "hub.sqlite"
                 with closing(sqlite3.connect(_sqlite_uri(safety_db, "mode=ro&immutable=1"),
                                              uri=True, timeout=5)) as old:
@@ -883,7 +886,7 @@ class HubBackups:
                                 self.hub_gid, 0o600, MAX_TOKEN_BYTES))
         _check_token_database(db_path, token_raw)
 
-    def _copy_restore_target(self, plan_id: str, plan: dict[str, object], target: dict[str, object]) -> tuple[Path, dict[str, object]]:
+    def _copy_restore_target(self, plan_id: str, plan: RestorePlan, target: BackupManifest) -> tuple[Path, FingerprintMap]:
         stage = self.layout.parent / (".restore-" + plan_id)
         if stage.exists() or stage.is_symlink():
             raise BackupError("RESTORE_RECOVERY_EXISTS")
@@ -917,7 +920,7 @@ class HubBackups:
             shutil.rmtree(stage)
             raise
 
-    def _matches_target(self, directory: Path, target: dict[str, object]) -> None:
+    def _matches_target(self, directory: Path, target: BackupManifest) -> None:
         _directory(directory, self.hub_uid, self.hub_gid, 0o700)
         expected = {"hub.sqlite"}
         token = target["telegram_token"]
@@ -981,7 +984,7 @@ class HubBackups:
                     "safety_id": plan["safety_id"], "recovery_directory": str(stage),
                     "hub_must_remain_stopped": True, "restored": True}
 
-    def _fingerprint_directory(self, directory: Path) -> dict[str, object]:
+    def _fingerprint_directory(self, directory: Path) -> FingerprintMap:
         _directory(directory, self.hub_uid, self.hub_gid, 0o700)
         names = {item.name for item in directory.iterdir()}
         if not names <= {"hub.sqlite", "hub.sqlite-wal", "hub.sqlite-shm",
@@ -1130,6 +1133,7 @@ def main(argv: list[str] | None = None) -> int:
                 len(args) == 2):
         print(json.dumps({"ok": False, "error": "INVALID_ARGUMENTS"}))
         return 2
+    result: Mapping[str, object]
     try:
         manager = HubBackups()
         if args[0] == "create":

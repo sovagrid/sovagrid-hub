@@ -1,7 +1,7 @@
 # SovaGrid Hub
 
-Developer checks and the status of the gradual Python typing migration are
-documented in [Python quality](docs/python-quality.md).
+Developer checks and the production typing contracts are documented in
+[Python quality](docs/python-quality.md).
 
 Self-hosted Ubuntu control plane for SovaGrid. This first version uses only Python 3 standard-library modules. It stores server metrics and incidents in SQLite, serves a loopback JSON API, and can send Telegram alerts. An enrolled Linux agent may receive a command from the Hub admin panel or a confirmed Telegram admin only when both sides enable remote commands.
 

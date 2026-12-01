@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from typing import cast
 import socket
 import time
 from urllib.parse import urlsplit, SplitResult
@@ -16,6 +17,7 @@ from ...backup_client import BackupClientError, HOST_ID, HOST_SHA
 
 class HostBackupRoutes(HandlerContext):
     def _get_host_backups(self, url: SplitResult) -> bool:
+        result: object
         host_base = "/api/v1/host-backups"
         host_portable_download = re.fullmatch(
             r"/api/v1/host-backups/operations/([0-9a-f]{32})/portable/download/(archive|host_manifest|images|images_manifest|receipt)",
@@ -55,7 +57,7 @@ class HostBackupRoutes(HandlerContext):
                     result = self.app.host_backups.verify_portable(
                         host_portable_verify.group(1), cancel_socket=self.connection)
                 else:
-                    result = self.app.host_backups.operation_status(host_status.group(1))
+                    result = self.app.host_backups.operation_status(cast(re.Match[str], host_status).group(1))
                 if not self.app.store.unrestricted_admin(self._token()):
                     self._error(401, "Unauthorized")
                     return True

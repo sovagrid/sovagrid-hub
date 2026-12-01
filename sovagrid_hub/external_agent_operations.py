@@ -14,7 +14,7 @@ import stat
 import subprocess
 import time
 import uuid
-from typing import Mapping, TypedDict, cast
+from typing import Mapping, TypeGuard, TypedDict
 from .process_types import BinaryCommandRunner
 from .external_agent_control import valid_sha
 
@@ -66,7 +66,7 @@ def _bytes(value: Mapping[str, object]) -> bytes:
     return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
 
 
-def valid_status(value: object, *, request_id: str | None = None) -> bool:
+def valid_status(value: object, *, request_id: str | None = None) -> TypeGuard[ExternalStatus]:
     return (isinstance(value, dict) and set(value) == STATUS_FIELDS and
             type(value["format"]) is int and value["format"] == 1 and
             canonical_id(value["request_id"]) and
@@ -186,7 +186,7 @@ class ExternalOperationStore:
         value = self._json(directory / "status.json", 512)
         if not valid_status(value, request_id=request_id):
             raise ExternalOperationError("EXTERNAL_INVALID_STATE")
-        return cast(ExternalStatus, value)
+        return value
 
     def _change_status(self, directory: Path, request_id: str, *, error: str,
                        phase: str, from_phases: tuple[str, ...] = ("accepted",)) -> ExternalStatus:

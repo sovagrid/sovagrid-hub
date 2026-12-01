@@ -19,7 +19,9 @@ import stat
 import subprocess
 import sys
 import time
-from typing import Callable
+from typing import Callable, cast
+from .backup_types import RestoreJournal, RestoreStatus
+from .process_types import TextCommandRunner
 
 from .backup import (BackupError, HubBackups, _canonical_id, _fsync_dir,
                      _json_bytes, _read_file)
@@ -40,7 +42,7 @@ PHASES = frozenset(("pending", "stopping", "stopped", "planning", "planned",
 TERMINAL = frozenset(("complete", "failed_recovered"))
 
 
-def _unique(pairs: list[tuple[str, object]]):
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result = {}
     for key, value in pairs:
         if key in result:
@@ -56,7 +58,7 @@ def _code(error: BaseException) -> str:
 
 class RestoreOrchestrator:
     def __init__(self, *, manager: HubBackups | None = None,
-                 runner: Callable = subprocess.run,
+                 runner: TextCommandRunner = subprocess.run,
                  monotonic: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self.manager = manager or HubBackups()
@@ -67,7 +69,7 @@ class RestoreOrchestrator:
             raise BackupError("INVALID_ID")
         return self.manager.layout.backups / (".restore-request-" + request_id + ".json")
 
-    def _read(self, request_id: str) -> dict[str, object]:
+    def _read(self, request_id: str) -> RestoreJournal:
         raw = _read_file(self._path(request_id), self.manager.root_uid,
                          self.manager.root_gid, 0o600, MAX_RECORD)
         try:
@@ -98,9 +100,9 @@ class RestoreOrchestrator:
                   re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", value["error"]) is None)) or
                 raw != _json_bytes(value)):
             raise BackupError("INVALID_RESTORE_JOURNAL")
-        return value
+        return cast(RestoreJournal, value)
 
-    def _write(self, value: dict[str, object], *, create: bool = False) -> None:
+    def _write(self, value: RestoreJournal, *, create: bool = False) -> None:
         path = self._path(value["request_id"])
         raw = _json_bytes(value)
         if len(raw) > MAX_RECORD:
@@ -124,13 +126,13 @@ class RestoreOrchestrator:
             if not create:
                 temporary.unlink(missing_ok=True)
 
-    def _advance(self, record: dict[str, object], phase: str, **fields) -> None:
+    def _advance(self, record: RestoreJournal, phase: str, **fields: object) -> None:
         changed = dict(record)
         changed.update(phase=phase,
                        updated_at=max(int(time.time()), record["created_at"]),
                        **fields)
-        self._write(changed)
-        record.update(changed)
+        self._write(cast(RestoreJournal, changed))
+        record.update(cast(RestoreJournal, changed))
 
     def _command(self, args: list[str], *, timeout: int) -> str:
         try:
@@ -221,13 +223,13 @@ class RestoreOrchestrator:
                 raise BackupError("HUB_RESTART_FAILED")
             self.sleep(2)
 
-    def _running(self, record: dict[str, object]) -> bool | None:
+    def _running(self, record: RestoreJournal) -> bool | None:
         try:
             return self._container_state(record["container_id"])[0]
         except BackupError:
             return None
 
-    def _public(self, record: dict[str, object], *, inspect: bool) -> dict[str, object]:
+    def _public(self, record: RestoreJournal, *, inspect: bool) -> RestoreStatus:
         phase = record["phase"]
         return {"ok": phase == "complete", "protocol": PROTOCOL,
                 "request_id": record["request_id"], "target_id": record["target_id"],
@@ -238,7 +240,7 @@ class RestoreOrchestrator:
                 (None if phase == "complete" else "RESTORE_INCOMPLETE"),
                 "created_at": record["created_at"]}
 
-    def _records(self) -> list[dict[str, object]]:
+    def _records(self) -> list[RestoreJournal]:
         self.manager._backups(create=False)
         files = []
         for item in self.manager.layout.backups.iterdir():
@@ -275,7 +277,7 @@ class RestoreOrchestrator:
                 "restores": [self._public(item, inspect=False)
                              for item in selected]}
 
-    def status(self, request_id: str) -> dict[str, object]:
+    def status(self, request_id: str) -> RestoreStatus:
         if not _canonical_id(request_id):
             raise BackupError("INVALID_ID")
         self.manager._backups(create=False)
@@ -284,7 +286,7 @@ class RestoreOrchestrator:
             raise BackupError("RESTORE_NOT_FOUND")
         return self._public(self._read(request_id), inspect=True)
 
-    def _failure(self, record: dict[str, object], failure: BaseException) -> None:
+    def _failure(self, record: RestoreJournal, failure: BaseException) -> None:
         error = _code(failure)
         identity = record["container_id"]
         try:
@@ -295,7 +297,7 @@ class RestoreOrchestrator:
                 stage = self.manager.layout.parent / (".restore-" + plan)
                 if (not plan_path.exists() and not plan_path.is_symlink() and
                         not stage.exists() and not stage.is_symlink()):
-                    self.manager.verify(record["safety_id"])
+                    self.manager.verify(cast(str, record["safety_id"]))
                     if self._container_state(identity) == (True, True):
                         self._bound_data(identity)
                         try:
@@ -324,7 +326,7 @@ class RestoreOrchestrator:
                 pass
             self._advance(record, "recovery_required", error="RESTORE_RECOVERY_REQUIRED")
 
-    def apply(self, target_id: str, request_id: str) -> dict[str, object]:
+    def apply(self, target_id: str, request_id: str) -> RestoreStatus:
         if not _canonical_id(target_id) or not _canonical_id(request_id) or target_id == request_id:
             raise BackupError("INVALID_ID")
         with self.manager._restore_lock():
@@ -368,7 +370,7 @@ class RestoreOrchestrator:
                 self._failure(record, exc)
             return self._public(record, inspect=True)
 
-    def recover(self, request_id: str) -> dict[str, object]:
+    def recover(self, request_id: str) -> RestoreStatus:
         """Reconcile a lost SSH process without repeating an uncertain swap.
 
         Prefer the untouched pre-restore data. If Hub already started and
@@ -458,6 +460,7 @@ class RestoreOrchestrator:
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     args = list(sys.argv[1:] if argv is None else argv)
+    result: dict[str, object] | RestoreStatus
     try:
         service = RestoreOrchestrator()
         if args == ["list"]:

@@ -23,6 +23,9 @@ import subprocess
 import sys
 import time
 import uuid
+from typing import Mapping, TypeGuard, cast
+from .backup_types import FeedStatus, HostArchive, HostReceipt, VerifiedPortable
+from .web_types import WebRequest
 
 from .backup import (BackupError, HubBackups, _canonical_id, _directory,
                      _fsync_dir, _json_bytes, _read_file)
@@ -74,7 +77,25 @@ FEED_STATUS_FIELDS = frozenset(("format", "channel", "enabled", "key_id", "avail
                                "ledger", "state_revision"))
 
 
-def _unique(pairs: list[tuple[str, object]]):
+class BrokerRequestFields(WebRequest):
+    action: str
+
+
+class BrokerRequest(BrokerRequestFields, total=False):
+    id: str
+    request_id: str
+    request_key: str
+    target_id: str
+    part: str
+    expected_manifest_sha256: str
+    expected_state: str
+    archive_sha256: str
+    current_hub_manifest_sha256: str
+    external_agent_manifest_sha256: str
+    review_sha256: str
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     value = {}
     for key, item in pairs:
         if key in value:
@@ -83,7 +104,7 @@ def _unique(pairs: list[tuple[str, object]]):
     return value
 
 
-def _request(raw: bytes) -> dict[str, object]:
+def _request(raw: bytes) -> BrokerRequest:
     if not 0 < len(raw) <= MAX_REQUEST or not raw.endswith(b"\n"):
         raise BackupError("INVALID_REQUEST")
     try:
@@ -94,55 +115,55 @@ def _request(raw: bytes) -> dict[str, object]:
         raise BackupError("INVALID_REQUEST")
     action = value.get("action")
     if action == "list" and set(value) == {"action"}:
-        return value
+        return cast(BrokerRequest, value)
     if action == "verify" and set(value) == {"action", "id"} and _canonical_id(value["id"]):
-        return value
+        return cast(BrokerRequest, value)
     if (action == "create" and set(value) == {"action", "request_key"} and
             _canonical_id(value["request_key"])):
-        return value
+        return cast(BrokerRequest, value)
     if action == "restore_list" and set(value) == {"action"}:
-        return value
+        return cast(BrokerRequest, value)
     if (action in ("restore_status", "restore_recover") and
             set(value) == {"action", "request_id"} and
             _canonical_id(value["request_id"])):
-        return value
+        return cast(BrokerRequest, value)
     if (action == "restore_apply" and
             set(value) == {"action", "request_id", "target_id"} and
             _canonical_id(value["request_id"]) and
             _canonical_id(value["target_id"]) and
             value["request_id"] != value["target_id"]):
-        return value
+        return cast(BrokerRequest, value)
     if action in ("host_plan", "host_archives", "host_operations",
                   "host_portable_capabilities") and set(value) == {"action"}:
-        return value
+        return cast(BrokerRequest, value)
     if action == "host_verify" and set(value) == {"action", "id"} and isinstance(
             value["id"], str) and HOST_ID.fullmatch(value["id"]):
-        return value
+        return cast(BrokerRequest, value)
     if action in ("host_status", "host_recover", "host_portable_status", "host_portable_verify") and set(value) == {"action", "request_id"} and isinstance(
             value["request_id"], str) and HOST_ID.fullmatch(value["request_id"]):
-        return value
+        return cast(BrokerRequest, value)
     if (action == "host_portable_stream" and
             set(value) == {"action", "request_id", "part"} and
             isinstance(value["request_id"], str) and HOST_ID.fullmatch(value["request_id"]) and
             isinstance(value["part"], str) and value["part"] in HOST_PORTABLE_PARTS):
-        return value
+        return cast(BrokerRequest, value)
     if action in ("host_start", "host_portable_start") and set(value) == {
             "action", "request_id", "expected_manifest_sha256"} and isinstance(
             value["request_id"], str) and HOST_ID.fullmatch(value["request_id"]) and isinstance(
             value["expected_manifest_sha256"], str) and HOST_SHA.fullmatch(
             value["expected_manifest_sha256"]):
-        return value
+        return cast(BrokerRequest, value)
     if action == "feed_status" and set(value) == {"action"}:
-        return value
+        return cast(BrokerRequest, value)
     if (action in ("feed_enable", "feed_disable") and
             set(value) == {"action", "expected_state"} and
             isinstance(value["expected_state"], str) and
             FEED_SHA.fullmatch(value["expected_state"]) is not None):
-        return value
+        return cast(BrokerRequest, value)
     if action in ("external_status", "external_preview", "external_preflight",
                   "external_apply", "external_operation_status",
                   "external_operation_list") and valid_external_request(value):
-        return value
+        return cast(BrokerRequest, value)
     if action in ("public_status", "public_preview", "public_apply"):
         try:
             validated = validate_public_request(action.removeprefix("public_"),
@@ -150,7 +171,7 @@ def _request(raw: bytes) -> dict[str, object]:
                                                  if key != "action"})
         except PublicSettingsError as exc:
             raise BackupError("INVALID_REQUEST") from exc
-        return {"action": action, **validated}
+        return cast(BrokerRequest, {"action": action, **validated})
     if action in ("local_status", "local_preview", "local_apply", "local_disable"):
         try:
             validated = validate_local_request(action.removeprefix("local_"),
@@ -158,7 +179,7 @@ def _request(raw: bytes) -> dict[str, object]:
                                                 if key != "action"})
         except PublicSettingsError as exc:
             raise BackupError("INVALID_REQUEST") from exc
-        return {"action": action, **validated}
+        return cast(BrokerRequest, {"action": action, **validated})
     raise BackupError("INVALID_REQUEST")
 
 
@@ -245,8 +266,8 @@ def _host_command(script: Path, *arguments: str, timeout: int = 120,
     return value
 
 
-def _host_execute(payload: dict[str, object], *,
-                  cancel_connection: socket.socket | None = None) -> dict[str, object]:
+def _host_execute(payload: BrokerRequest, *,
+                  cancel_connection: socket.socket | None = None) -> Mapping[str, object]:
     action = payload["action"]
     if action == "host_portable_capabilities":
         supported = True
@@ -260,8 +281,8 @@ def _host_execute(payload: dict[str, object], *,
                         not 0 < info.st_size <= 1024 * 1024):
                     supported = False
                     break
-                source = script.read_bytes()
-                if len(source) != info.st_size or any(command not in source for command in commands):
+                script_source = script.read_bytes()
+                if len(script_source) != info.st_size or any(command not in script_source for command in commands):
                     supported = False
                     break
             except OSError:
@@ -269,10 +290,9 @@ def _host_execute(payload: dict[str, object], *,
                 break
         return {"ok": True, "supported": supported, "download": supported}
     if action in ("host_portable_status", "host_portable_verify"):
-        command_options = ({"cancel_connection": cancel_connection}
-                           if action == "host_portable_verify" else {})
         status = _host_command(HOST_OPERATION_SCRIPT, "portable-status",
-                               payload["request_id"], **command_options)
+                               payload["request_id"], cancel_connection=(
+                                   cancel_connection if action == "host_portable_verify" else None))
         if action == "host_portable_status":
             return status
         return _host_verify_portable(status, payload["request_id"],
@@ -299,18 +319,18 @@ def _host_execute(payload: dict[str, object], *,
         if set(value) != {"ok", "protocol", "archive", "verified"}:
             raise BackupError("HOST_UNAVAILABLE")
         return {"ok": True, "archive": value["archive"], "verified": value["verified"]}
-    operation_arguments = {
+    operation_arguments = cast(tuple[str, ...], {
         "host_start": ("start", payload.get("request_id"), payload.get("expected_manifest_sha256")),
         "host_portable_start": ("start-portable", payload.get("request_id"), payload.get("expected_manifest_sha256")),
         "host_status": ("status", payload.get("request_id")),
         "host_operations": ("list",),
         "host_recover": ("recover", payload.get("request_id")),
-    }[action]
+    }[action])
     return _host_command(HOST_OPERATION_SCRIPT, *operation_arguments)
 
 
 def _host_verify_portable(status: dict[str, object], request_id: str, *,
-                          cancel_connection: socket.socket | None = None) -> dict[str, object]:
+                          cancel_connection: socket.socket | None = None) -> VerifiedPortable:
     archive = status.get("archive")
     receipt = status.get("image_receipt")
     if (set(status) != {"ok", "protocol", "request_id", "phase", "archive", "error",
@@ -330,8 +350,8 @@ def _host_verify_portable(status: dict[str, object], request_id: str, *,
             checked["receipt"] != receipt or type(checked["bytes"]) is not int or
             not 0 < checked["bytes"] <= MAX_STREAM_BYTES):
         raise BackupError("HOST_UNAVAILABLE")
-    return {"ok": True, "request_id": request_id, "archive": archive,
-            "images_bytes": checked["bytes"], "receipt": receipt}
+    return {"ok": True, "request_id": request_id, "archive": cast(HostArchive, archive),
+            "images_bytes": checked["bytes"], "receipt": cast(HostReceipt, receipt)}
 
 
 def _stream_open(path: Path, *, parent: Path, size: int | None) -> tuple[int, os.stat_result]:
@@ -369,7 +389,7 @@ def _read_stream_metadata(fd: int, size: int) -> bytes:
     return bytes(raw)
 
 
-def _stream_send(connection: socket.socket, payload: dict[str, object]) -> None:
+def _stream_send(connection: socket.socket, payload: BrokerRequest) -> None:
     """Stream one independently verified portable artifact with bounded memory."""
     sent_header = False
     fd = None
@@ -532,7 +552,7 @@ def _stream_send(connection: socket.socket, payload: dict[str, object]) -> None:
             os.close(fd)
 
 
-def _feed_status_shape(value: object) -> bool:
+def _feed_status_shape(value: object) -> TypeGuard[FeedStatus]:
     if not isinstance(value, dict) or set(value) != FEED_STATUS_FIELDS:
         return False
     ledger = value["ledger"]
@@ -586,7 +606,7 @@ def _feed_command(*arguments: str, timeout: int = 65) -> bytes:
     return raw
 
 
-def _feed_execute(payload: dict[str, object]) -> dict[str, object]:
+def _feed_execute(payload: BrokerRequest) -> dict[str, object]:
     action = payload["action"]
     if action == "feed_status":
         raw = _feed_command("status")
@@ -608,7 +628,7 @@ def _feed_execute(payload: dict[str, object]) -> dict[str, object]:
     return {"ok": True, "status": value}
 
 
-def _external_execute(payload: dict[str, object]) -> dict[str, object]:
+def _external_execute(payload: BrokerRequest) -> dict[str, object]:
     """Run only the installed reviewed updater with exact digest arguments."""
     action = payload["action"]
     if action == "external_apply":
@@ -761,7 +781,7 @@ class BackupBroker:
         if not enough:
             raise BackupError("INSUFFICIENT_SPACE")
 
-    def execute(self, payload: dict[str, object]) -> dict[str, object]:
+    def execute(self, payload: BrokerRequest) -> Mapping[str, object]:
         action = payload["action"]
         if action == "host_portable_stream":
             raise BackupError("HOST_STREAM_REQUIRED")
@@ -829,8 +849,8 @@ class BackupBroker:
             identity, _fresh = self._reservation(payload["request_key"])
             final = self.manager.layout.backups / identity
             if final.exists() or final.is_symlink():
-                backup = self.manager.verify(identity)
-                return {"ok": True, "created": False, "backup": backup}
+                existing_backup = self.manager.verify(identity)
+                return {"ok": True, "created": False, "backup": existing_backup}
             for path in (self.manager.layout.data / (".backup-" + identity),
                          self.manager.layout.backups / (".new-" + identity)):
                 if path.exists() or path.is_symlink():
@@ -841,7 +861,7 @@ class BackupBroker:
                     "backup": {**backup, "verified": True}}
 
 
-def _response(value: dict[str, object]) -> bytes:
+def _response(value: Mapping[str, object]) -> bytes:
     raw = _json_bytes(value)
     if len(raw) > MAX_RESPONSE:
         return _json_bytes({"ok": False, "error": "RESPONSE_LIMIT"})
@@ -856,7 +876,7 @@ def _peer_uid(connection: socket.socket) -> int:
     pid, uid, _gid = struct.unpack("3i", raw)
     if pid <= 0:
         raise BackupError("PEER_UNAVAILABLE")
-    return uid
+    return cast(int, uid)
 
 
 def _reap_streams(children: dict[int, tuple[str, str] | None]) -> None:
@@ -872,6 +892,7 @@ def _reap_streams(children: dict[int, tuple[str, str] | None]) -> None:
 def handle(connection: socket.socket, broker: BackupBroker, *,
            stream_children: dict[int, tuple[str, str] | None] | None = None,
            listener: socket.socket | None = None) -> None:
+    result: Mapping[str, object]
     connection.settimeout(10)
     try:
         if _peer_uid(connection) != PEER_UID:
